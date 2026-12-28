@@ -1,0 +1,52 @@
+{
+  "name": "squid-relay-mvp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Minimal MCP relay MVP used by the RL-001 through RL-007 feasibility trials",
+  "scripts": {
+    "proxy": "node proxy.mjs",
+    "messenger": "node messenger.mjs",
+    "trial": "node trial.mjs",
+    "export": "node export-evidence.mjs",
+    "rl002:offline-test": "node --test --test-reporter=tap rl002/offline-test.mjs",
+    "rl002:offline-fake": "node rl002/offline-fake-employee-test.mjs",
+    "rl002:trial": "node rl002/trial.mjs",
+    "rl002:export": "node rl002/export-evidence.mjs",
+    "rl003:offline-test": "node --test --test-reporter=tap rl003/offline-test.mjs",
+    "rl003:offline-fake": "node rl003/offline-fake-employee-test.mjs",
+    "rl003:trial": "node rl003/trial.mjs",
+    "rl003:export-a": "node rl003/export-a.mjs",
+    "rl003:run-b": "node rl003/run-b.mjs",
+    "rl003:export-b": "node rl003/export-b.mjs",
+    "rl004:offline-test": "node --test --test-reporter=tap rl004/offline-test.mjs",
+    "rl004:offline-fix-proxy": "node rl004/fix-proxy-regression.mjs",
+    "rl004:offline-fix-save": "node rl004/fix-save-regression.mjs",
+    "rl004:offline-fake": "node rl004/offline-fake-two-employees.mjs",
+    "rl004:trial": "node rl004/trial.mjs",
+    "rl004:export": "node rl004/export-evidence.mjs",
+    "rl005:offline-test": "node --test --test-reporter=tap rl005/offline-test.mjs",
+    "rl005:offline-scenarios": "node rl005/offline-scenarios.mjs",
+    "rl005:offline-fake": "node rl005/offline-fake-fault.mjs",
+    "rl005:trial": "node rl005/trial.mjs",
+    "rl005:status": "node rl005/status.mjs",
+    "rl005:export": "node rl005/export-evidence.mjs",
+    "rl006:offline-test": "node --test --test-reporter=tap rl006/offline-test.mjs",
+    "rl006:offline-fake": "node rl006/offline-fake-employee.mjs",
+    "rl006:prepare-pilot": "node rl006/prepare-pilot.mjs",
+    "rl006:trial": "node rl006/trial.mjs",
+    "rl006:pilot-cli": "node rl006/pilot-cli.mjs",
+    "rl006:export": "node rl006/export-evidence.mjs",
+    "rl007:offline-test": "node --test --test-reporter=tap rl007/offline/unit-test.mjs",
+    "rl007:offline-drill": "node rl007/offline/drill.mjs",
+    "rl007:study": "node rl007/study.mjs",
+    "rl007:preflight": "node rl007/study.mjs preflight",
+    "rl007:offline-controller-smoke": "node rl007/offline/controller-smoke.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.2.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.2.0"
+  }
+}

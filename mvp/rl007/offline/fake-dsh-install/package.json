@@ -1,0 +1,6 @@
+{
+  "name": "rl007-offline-fake-dsh",
+  "version": "0.0.0-offline-fake-not-deepseek-harness",
+  "private": true,
+  "description": "Offline controller test fixture only. This is not DeepSeek Harness."
+}

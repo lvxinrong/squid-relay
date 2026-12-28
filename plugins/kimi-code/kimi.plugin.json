@@ -1,0 +1,18 @@
+{
+  "name": "squid-relay",
+  "version": "0.3.0",
+  "description": "仅匹配 P3 定向试验信，从本机模拟黑板载入一次只读任务。",
+  "interface": {
+    "displayName": "Squid Relay",
+    "shortDescription": "P3 · 定向任务注入"
+  },
+  "skills": "./skills/",
+  "hooks": [
+    {
+      "event": "UserPromptSubmit",
+      "matcher": "^\\[SQUID-RELAY:DISPATCH:P3-[0-9a-f]{16}\\]$",
+      "command": "/usr/bin/python3 -I -B ./hooks/dispatch.py",
+      "timeout": 3
+    }
+  ]
+}

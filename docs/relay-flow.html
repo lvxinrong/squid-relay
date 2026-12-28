@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'">
+<title>squid-relay · 一封任务信的往返</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --background: light-dark(#fff, #17191e);
+  --foreground: light-dark(#212934, #eef1f5);
+  --viz-series-1: light-dark(#2374c7, #82c2ff);
+  --viz-series-2: light-dark(#c66a1d, #ffad69);
+}
+body { margin: 0 auto; max-width: 850px; padding: clamp(10px,3vw,28px); font: 14px/1.5 system-ui,sans-serif; background:var(--background); color:var(--foreground) }
+h1 { margin:0; font-size:clamp(18px,3vw,23px); font-weight:600 }
+.viz-controls { display:flex; gap:6px; flex-wrap:wrap }
+.btn { background:var(--background); color:inherit; border:1px solid var(--rail); border-radius:9px; font:inherit; padding:8px 12px; cursor:pointer }
+.btn[aria-pressed="true"] { color:var(--background); background:var(--foreground); font-weight:600 }
+.btn:focus-visible { outline:2px solid var(--go); outline-offset:2px }
+@media(max-width:360px) { .btn { padding:9px 8px; font-size:13px } }
+</style>
+</head>
+<body>
+<div id="squid-relay-flow">
+<style>
+#squid-relay-flow{--go:color-mix(in srgb,var(--viz-series-1) 80%,var(--foreground));--back:color-mix(in srgb,var(--viz-series-2) 80%,var(--foreground));--rail:color-mix(in srgb,var(--foreground) 18%,var(--background));--edge:color-mix(in srgb,var(--foreground) 56%,var(--background));--slab:color-mix(in srgb,var(--foreground) 7%,var(--background));color:var(--foreground);font-variant-numeric:tabular-nums}
+#squid-relay-flow .sr-controls{margin:12px 0 10px}
+#squid-relay-flow .sr-diagram{width:100%;min-width:0}
+#squid-relay-flow svg{display:block}
+#squid-relay-flow .sr-legend{display:flex;align-items:center;gap:6px 15px;flex-wrap:wrap;font-size:12px;margin:6px 0}
+#squid-relay-flow .sr-legend span{display:inline-flex;align-items:center;gap:6px}
+#squid-relay-flow .sr-legend i{display:inline-block;width:19px;border-top:2px solid var(--go)}
+#squid-relay-flow .sr-legend .ack{border-top:2px dashed var(--back)}
+#squid-relay-flow .sr-legend .user{border-color:var(--foreground)}
+#squid-relay-flow .sr-drawing *{vector-effect:non-scaling-stroke;stroke-linejoin:round;stroke-linecap:round}
+</style>
+<h1>squid-relay · 一封任务信的往返</h1>
+<div class="sr-controls">
+ <div class="viz-controls" role="group" aria-label="交互场景">
+  <button type="button" class="btn" aria-pressed="true">协作设计</button>
+  <button type="button" class="btn" aria-pressed="false">三轮实测</button>
+  <button type="button" class="btn" aria-pressed="false">离线留信</button>
+ </div>
+</div>
+<div class="sr-legend"><span><i class="user"></i><b style="font-weight:400">院长与老墨</b></span><span><i></i>派工与取信</span><span><i class="ack"></i>交付与回执</span></div>
+<div class="sr-diagram" aria-live="polite"></div>
+<script>
+(()=>{
+const root=document.getElementById('squid-relay-flow')
+const panel=root.querySelector('.sr-diagram'),buttons=[...root.querySelectorAll('button')]
+const library={
+ director:'<circle cx="24" cy="10" r="6"/><path d="M11 29v-4q0-9 13-9t13 9v4z" fill="var(--slab)"/><path d="M19 17l5 6 5-6M24 23v6" stroke="var(--go)"/>',
+ mo:'<path d="M11 12Q9 4 18 5Q22 0 29 5Q39 4 36 16H12Z" fill="var(--go)"/><circle cx="24" cy="14" r="9"/><path d="M10 30q0-8 14-8t14 8z" fill="var(--slab)"/><g fill="none" stroke="var(--foreground)"><rect x="15" y="12" width="8" height="6" rx="2"/><rect x="25" y="12" width="8" height="6" rx="2"/><path d="M23 14h2"/></g><path d="M26 26l4 3m0-3-4 3" stroke="var(--back)"/>',
+ board:'<g transform="translate(6 2) skewY(6)"><path d="M0 2h36v22H0z" fill="var(--slab)"/><path d="M-2 23h40v2H-2zM7 25v3m22-3v3"/><path d="M6 8h3m4 0h15M6 13h3m4 0h11M6 18h3m4 0h16" stroke="var(--go)" stroke-width="1.6"/></g>',
+ box:'<g transform="translate(5 2) skewY(5)"><path d="M2 16l4-9h27l4 9v9H2z" fill="var(--slab)"/><path d="M7 2h24v16H7z"/><path d="M7 2l12 9L31 2" fill="none" stroke="var(--go)" stroke-width="1.6"/><path d="M2 15h10l3 4h8l3-4h11v10H2z" fill="var(--slab)"/></g>',
+ proxy:'<g transform="translate(7 6)"><path d="M0 4l6-4h29l-5 4zM30 4l5-4v18l-5 4Z" fill="var(--slab)"/><path d="M0 4h30v18H0Z M0 13h30"/><path d="M5 8.5h4M5 17.5h4" stroke="var(--go)" stroke-width="2.2"/><path d="M19 8.5h6m-6 9h6"/></g>',
+ worker:'<path d="M18 29h12m-6-6v6" stroke-width="2"/><rect x="6" y="3" width="36" height="21" rx="2" fill="var(--slab)"/><path d="M12 9l5 4-5 4m9 0h8" stroke="var(--go)" stroke-width="1.8" fill="none"/><circle cx="37" cy="20" r="1" fill="var(--back)"/>',
+ script:'<path d="M10 2h22l6 6v22H10ZM32 2v7h6" fill="var(--slab)"/><path d="M15 11h10m-10 5h17m-17 5h13m-13 5h9" stroke="var(--go)"/>'
+}
+const roles={director:['院长','院长'],mo:['老墨','老墨'],board:['专属黑板','黑板'],box:['信使与信箱','信使'],proxy:['独立 Proxy','Proxy'],worker:['DSH 员工','员工'],script:['上级脚本','脚本']}
+const scenarios=[
+{roles:['director','mo','board','box','proxy','worker'],key:'院长与老墨',list:[
+ '派工 · 员工已在线',
+ [5,4,'调用 receive() 等信',0],
+ [0,1,'对话确定任务与授权',2],
+ [1,2,'写任务单 v1',0],
+ [1,3,'投信，附任务号、轮次和材料路径',0],
+ [3,4,'信件落盘，Proxy 取信',0],
+ [4,5,'MCP 返回信封',0],
+ [5,2,'按路径读任务单，执行工作',0],
+ '交卷 · 老墨不会被自动唤醒',
+ [5,2,'写报告与证据',1],
+ [5,3,'交付回执进入发件箱',1],
+ [5,4,'再次调用 receive()',0],
+ [0,1,'主动唤醒老墨查进度',2],
+ [1,3,'查收交付回执',1],
+ [1,2,'核对报告和证据',1],
+ [1,0,'汇报结论，院长最终裁决',2],
+ '验收后 · 由上级发决定信',
+ [1,2,'写验收意见或修订版',0],
+ [1,3,'通过、返工或挂起',0],
+ [3,4,'按员工通道取决定信',0],
+ [4,5,'收工 / 读新版继续 / 停下待命',0]
+]},
+{roles:['script','board','box','proxy','worker'],key:'上级脚本',list:[
+ 'RL-003 A · 真实 DSH 会话，脚本扮演上级',
+ [0,1,'首单 v1，生成新标记',0],
+ [0,2,'第一封先保存，随后启动员工',0],
+ [4,3,'首次调用 receive()',0],
+ [3,4,'取到预存信',0],
+ [4,1,'读 v1，写报告 1',1],
+ [4,2,'回执 1 · 投递至核验 3.552 秒',1],
+ [4,3,'再次等信',0],
+ '同一会话 · 员工事先不知道总轮数',
+ [0,1,'核验且等信后 30.001 秒，生成 v2 标记',0],
+ [0,2,'投递修订信 2',0],
+ [3,4,'等待返回修订信 2',0],
+ [4,1,'读 v2 和报告 1，写报告 2',1],
+ [4,2,'回执 2 · 投递至核验 2.549 秒',1],
+ [4,3,'继续等信',0],
+ [0,1,'核验且等信后 5.002 秒，生成 v3 标记',0],
+ [0,2,'投递修订信 3',0],
+ [3,4,'等待返回修订信 3',0],
+ [4,1,'读 v3 和报告 2，写报告 3',1],
+ [4,2,'回执 3 · 投递至核验 2.669 秒',1],
+ '第 4 封信 · 收工决定',
+ [4,3,'第 4 次等信',0],
+ [0,2,'核验通过，投递收工信',0],
+ [3,4,'返回收工信',0],
+ [4,1,'读取收工决定',0],
+ [4,2,'单独写收工确认，退出',1]
+]},
+{roles:['script','board','box','proxy','worker'],key:'上级脚本',list:[
+ 'RL-003 B · 先确认员工与 Proxy 均已退出',
+ [0,2,'读取信箱 · 未决 0 封',1],
+ [0,1,'写入新任务 B1',0],
+ [0,2,'投递 B1，保存 1 封',0],
+ [0,2,'同编号顺序重投，未新增',0],
+ '没有等待中的 receive() · 停在信箱',
+ [0,2,'重开读取端 1',2],
+ [2,0,'未决 1 封，无新回执',1],
+ [0,2,'重开读取端 2',2],
+ [2,0,'仍为同一封，旧交付完整',1],
+ '未接单 · 不自动重启、改派或唤醒老墨'
+]}]
+let mode=0
+const safe=i=>Number.isInteger(i)&&i>=0&&i<3?i:0
+function draw(){
+const data=scenarios[mode],w=Math.max(280,Math.floor(panel.clientWidth)),mobile=w<540
+const gap=w/data.roles.length,x=i=>Math.round(gap*(i+.5)),f=mobile?12:13
+let y=63,lines='',heads='',rails=''
+const desc=[]
+data.roles.forEach((id,i)=>{
+const s=Math.min(1,gap/53)
+const off=mode===2&&i>=3
+heads+='<g transform="translate('+x(i)+' 19) scale('+s+') translate(-24 -16)" class="sr-drawing" stroke="var(--edge)" fill="var(--background)" stroke-width="1.1">'+library[id]+'</g><text x="'+x(i)+'" y="51" font-size="'+f+'" font-weight="500">'+roles[id][mobile?1:0]+'</text>'
+if(off)heads+='<path d="M'+(x(i)-13)+' 5l26 28" stroke="var(--foreground)" stroke-width="2"/>'
+})
+const ctx=document.createElement('canvas').getContext('2d')
+ctx.font=f+'px sans-serif'
+for(const row of data.list){
+if(typeof row==='string'){
+lines+='<rect x="0" y="'+y+'" width="'+w+'" height="28" rx="5" fill="var(--slab)"/><text x="'+w/2+'" y="'+(y+19)+'" font-size="'+f+'" font-weight="500">'+row+'</text>'
+desc.push(row);y+=32;continue
+}
+const [a,b,label,kind]=row,sign=Math.sign(b-a),u=x(a),v=x(b),width=Math.ceil(ctx.measureText(label).width)+16
+const mid=Math.max(width/2,Math.min(w-width/2,(u+v)/2))
+const color=['var(--go)','var(--back)','var(--foreground)'][kind]
+const yy=y+26,tip=v-3*sign
+lines+='<rect x="'+(mid-width/2)+'" y="'+(y+1)+'" width="'+width+'" height="21" fill="var(--background)"/><text x="'+mid+'" y="'+(y+16)+'" font-size="'+f+'">'+label+'</text>'
+lines+='<g stroke="'+color+'" fill="none" stroke-width="1.6" stroke-linejoin="round"><path d="M'+u+' '+yy+'H'+tip+'" '+(kind===1?'stroke-dasharray="5 3"':'')+'/><circle cx="'+u+'" cy="'+yy+'" r="2.2" fill="var(--background)"/><path d="M'+(tip-sign*7)+' '+(yy-4)+'L'+tip+' '+yy+'l'+(-sign*7)+' 4"/></g>'
+desc.push(roles[data.roles[a]][0]+' → '+roles[data.roles[b]][0]+' '+label)
+y+=38
+}
+data.roles.forEach((_,i)=>{if(mode!==2||i<3)rails+='<path d="M'+x(i)+' 57V'+(y-5)+'" stroke="var(--rail)" stroke-dasharray="3 3"/>'})
+panel.innerHTML='<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="'+y+'" viewBox="0 0 '+w+' '+y+'" text-anchor="middle" fill="var(--foreground)" role="img"><title>'+buttons[mode].textContent+'</title><desc>'+desc.join('。')+'</desc>'+rails+heads+lines+'</svg>'
+}
+function set(n){
+mode=safe(n)
+buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===mode)))
+root.querySelector('.sr-legend b').textContent=scenarios[mode].key
+draw()
+}
+const views=['design','trial','offline']
+function fromHash(){ set(Math.max(0,views.indexOf(location.hash.slice(1)))) }
+buttons.forEach((b,i)=>b.addEventListener('click',()=>{
+  set(i)
+  location.hash=views[i]
+}))
+window.addEventListener('hashchange',fromHash)
+fromHash()
+new ResizeObserver(draw).observe(panel)
+})()
+</script>
+</div>
+</body>
+</html>

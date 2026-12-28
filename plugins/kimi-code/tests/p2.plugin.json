@@ -1,0 +1,22 @@
+{
+  "name": "squid-relay",
+  "version": "0.2.0",
+  "description": "在 squid-relay 本地项目中观察 Kimi Code 提供的会话身份。",
+  "interface": {
+    "displayName": "Squid Relay",
+    "shortDescription": "P2 · 会话身份探针"
+  },
+  "skills": "./skills/",
+  "hooks": [
+    {
+      "event": "SessionStart",
+      "command": "/usr/bin/python3 -I -B ./hooks/observe.py",
+      "timeout": 3
+    },
+    {
+      "event": "PreToolUse",
+      "command": "/usr/bin/python3 -I -B ./hooks/observe.py",
+      "timeout": 3
+    }
+  ]
+}
