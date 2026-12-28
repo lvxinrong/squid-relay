@@ -1,0 +1,6 @@
+# Local output of go build ./cmd/relay
+/relay
+/relay.exe
+/bin/
+/coverage.out
+*.test

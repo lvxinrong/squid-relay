@@ -10,6 +10,8 @@
 
 ## Go 一期开发
 
+[RL-101 · 构建与离线复验](docs/rl-101.md)　统一入口、消息契约和测试替身已就绪。服务命令尚未接入。
+
 [工程设计](docs/engineering-design.md) · [工程 ADR](docs/engineering-adr.md) · [接入契约](docs/access-design.md) · [分工与集成](docs/engineering-design.md#分工与集成)
 
 `v0.0.0`「第一封信」保留原型。Go 工程在 `develop` 集成，目标版本为 `v0.1.0`。工程文档描述计划行为，真实宿主接入仍需通过[优先验证项](docs/engineering-design.md#验收顺序)。
