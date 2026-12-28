@@ -4,7 +4,7 @@
 >
 > **Relay 不创造智能，也不评价成果；它只让任务能够可靠下发，让成果能够完整回来。**
 
-**2026-12-28 · 一期候选定稿 RC1 · 待最终审核**　[返回项目](../README.md) · [历史 DSH 时序](relay-flow.svg) · [Kimi 试验](#kimi-code-桌面端验证)
+**2026-12-28 · 一期 RC1 · 设计复审通过，正式接入待验证**　[返回项目](../README.md) · [工程设计](engineering-design.md) · [工程 ADR](engineering-adr.md) · [历史 DSH 时序](relay-flow.svg) · [Kimi 试验](#kimi-code-桌面端验证)
 
 本文件给出接入方应实现的行为。跨仓库评审请同时打开 `squid-institute/01-architecture/relay.md` 的状态转换表 T01–T19、调用者权限表 A01–A09、失败时序表 F01–F13。选型依据见 `squid-institute/01-architecture/relay-adr.md`。以下是目标协议，末尾另列实测证据和历史路线。
 
