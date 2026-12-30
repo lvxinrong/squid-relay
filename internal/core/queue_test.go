@@ -117,7 +117,7 @@ func TestParallelWorkersAndLateOffer(t *testing.T) {
 	// The first host call cannot hold the database, consumer or other sessions.
 	other := *f
 	other.board = manager[core.Board](f, "board.create", c.BoardSpec{Name: "second"})
-	other.reg = manager[core.RegistrationResult](f, "worker.register", c.Registration{BoardRef: other.board.BoardRef, Terminal: "test", Project: "worker"})
+	other.reg = manager[core.RegistrationResult](f, "worker.register", c.Registration{BoardRef: other.board.BoardRef, Terminal: "test", Project: f.plugin.Session.Project})
 	in := c.BindInput{Session: other.plugin.Session, Code: other.reg.Code}
 	other.deny(other.plugin, id(), c.Bind, in, c.WorkerBusy)
 	other.plugin.Session.SessionID = "s2"

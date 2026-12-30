@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json/jsontext"
 	"errors"
+	"reflect"
 	"sync"
 	"time"
 
@@ -20,14 +21,10 @@ type Principal struct {
 	Session    c.Session
 	Turn       Turn
 }
-type Turn struct {
-	c.Delivery
-	ID       string
-	Outcome  c.Outcome
-	PromptID string
-}
+type Turn = c.TurnEvidence
 
 type Config struct {
+	Notifier      Notifier
 	Capacity      int
 	AcceptTimeout time.Duration
 	// Stable, private key supplied by the owner. Codes can be reissued on an
@@ -38,6 +35,7 @@ type Config struct {
 // Only the loop touches connection state and schedules effects. Responses
 // have a private buffered slot so abandoned clients cannot stop the consumer.
 type Engine struct {
+	reminders
 	store    Store
 	cfg      Config
 	queue    chan func()
@@ -52,7 +50,9 @@ type Engine struct {
 	adapter        TerminalAdapter
 	link           context.Context
 	cancel         context.CancelFunc
+	stopLink       func() bool
 	busy           map[sessionKey]bool
+	recoverable    map[c.Delivery]Reasons
 	deferredChecks map[sessionKey]func()
 }
 type sessionKey struct {
@@ -73,14 +73,14 @@ func New(s Store, cfg Config) (*Engine, error) {
 		queue: make(chan func(), cfg.Capacity), failures: make(chan error, 1),
 		life: life, shutdown: shutdown, done: make(chan struct{}),
 	}
+	e.startReminders()
 	go func() {
 		defer close(e.done)
 		for f := range e.queue {
 			f()
 		}
-		if e.cancel != nil {
-			e.cancel()
-		}
+		e.retire()
+		e.stopReminders()
 	}()
 	return e, nil
 }
@@ -130,39 +130,81 @@ func (e *Engine) do(ctx context.Context, fn func() (any, error)) (any, error) {
 }
 
 func (e *Engine) current(epoch uint64) bool {
-	select {
-	case <-e.life.Done():
-		return false
-	default:
-	}
-	return e.adapter != nil && epoch == e.epoch
+	return e.life.Err() == nil && e.adapter != nil && epoch == e.epoch && e.link.Err() == nil
 }
 
-// Connect replaces the current link, fences stale replies and reconciles
-// durable pending deliveries. Pass nil on disconnect to stop outbound calls.
-func (e *Engine) Connect(ctx context.Context, a TerminalAdapter) (uint64, error) {
-	v, err := e.do(ctx, func() (any, error) {
-		if e.cancel != nil {
-			e.cancel()
-		}
-		e.epoch++
-		e.adapter = a
-		e.busy = make(map[sessionKey]bool)
-		e.deferredChecks = make(map[sessionKey]func())
-		e.link, e.cancel = context.WithCancel(e.life)
-		if a != nil {
-			if err := e.reconcile(); err != nil {
-				e.cancel()
-				e.adapter = nil
-				return nil, err
-			}
-		}
-		return e.epoch, nil
-	})
-	if err != nil {
-		return 0, err
+// Attach installs the supervisor's exact proxy. epoch is a high-water mark:
+// neither a failed reconciliation nor a disconnect makes an epoch reusable.
+func (e *Engine) Attach(link context.Context, epoch uint64, a TerminalAdapter) error {
+	if epoch == 0 || link == nil || a == nil {
+		return invalid()
 	}
-	return v.(uint64), nil
+	proxy := reflect.ValueOf(a)
+	switch proxy.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		if proxy.IsNil() {
+			return invalid()
+		}
+	}
+	_, err := e.do(link, func() (any, error) {
+		if err := link.Err(); err != nil {
+			return nil, err
+		}
+		if e.life.Err() != nil {
+			return nil, c.Failure(c.Unavailable)
+		}
+		if e.current(epoch) && proxy.Comparable() && a == e.adapter {
+			return nil, nil
+		}
+		if e.adapter != nil || epoch <= e.epoch {
+			return nil, conflict()
+		}
+		e.epoch, e.adapter = epoch, a
+		e.link, e.cancel = context.WithCancel(link)
+		e.stopLink = context.AfterFunc(e.life, e.cancel)
+		e.busy = make(map[sessionKey]bool)
+		e.recoverable = make(map[c.Delivery]Reasons)
+		e.deferredChecks = make(map[sessionKey]func())
+		if err := e.reconcile(); err != nil {
+			e.retire()
+			return nil, err
+		}
+		if !e.current(epoch) {
+			e.retire()
+			return nil, c.Failure(c.Unavailable)
+		}
+		return nil, nil
+	})
+	return err
+}
+
+func (e *Engine) retire() {
+	if e.adapter == nil {
+		return
+	}
+	e.stopLink()
+	e.cancel()
+	e.adapter = nil
+	e.busy = nil
+	e.recoverable = nil
+	e.deferredChecks = nil
+}
+
+// Detach is a FIFO fence. An old disconnect cannot revoke a newer link.
+func (e *Engine) Detach(ctx context.Context, epoch uint64) error {
+	if ctx == nil {
+		return invalid()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err := e.do(ctx, func() (any, error) {
+		if epoch == e.epoch {
+			e.retire()
+		}
+		return nil, nil
+	})
+	return err
 }
 
 // Handle takes a contract request body and returns the result object. Only
@@ -175,12 +217,20 @@ func (e *Engine) Handle(ctx context.Context, p Principal, raw []byte) (jsontext.
 	if err != nil {
 		return nil, err
 	}
+	if err = normalizeProjects(&p, &req); err != nil {
+		return nil, err
+	}
 	req.Payload = req.Payload.Clone()
 	return e.request(ctx, p, req, false)
 }
 
 // Register and ForceUnregister are reserved for the local user CLI.
 func (e *Engine) Register(ctx context.Context, id c.RequestID, w Workspace) error {
+	project, err := canonicalProject(w.Project)
+	if err != nil {
+		return err
+	}
+	w.Project = project
 	return e.local(ctx, id, w.ID, "user.register", w)
 }
 
@@ -201,10 +251,13 @@ func (e *Engine) launch(b c.Binding, call func(context.Context, TerminalAdapter)
 	}
 	e.busy[key(b)] = true
 	go func() {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || e.life.Err() != nil {
 			return
 		}
 		done := call(ctx, a)
+		if ctx.Err() != nil {
+			return
+		}
 		_ = e.enqueue(ctx, func() {
 			if !e.current(epoch) {
 				return
@@ -226,6 +279,9 @@ func forbidden() error { return c.Failure(c.Forbidden) }
 func busy() error      { return c.Failure(c.WorkerBusy) }
 func invalid() error   { return c.Failure(c.InvalidRequest) }
 func fault(err error) error {
+	if errors.Is(err, ErrHostOffline) {
+		return c.Failure(c.Unavailable)
+	}
 	var f *c.Fault
 	if errors.As(err, &f) {
 		return c.Failure(f.Code)

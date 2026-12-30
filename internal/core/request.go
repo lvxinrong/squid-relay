@@ -8,6 +8,8 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	c "github.com/lvxinrong/squid-relay/internal/contract"
@@ -23,11 +25,13 @@ type operation struct {
 	*Engine
 	ctx context.Context
 	Change
+	epoch     uint64
 	principal Principal
 	req       c.Request
 	worker    Worker
 	delivery  Dispatch
 	after     func()
+	affected  c.BoardID
 }
 
 func (e *Engine) begin(w c.WorkspaceID) (*operation, error) {
@@ -42,6 +46,26 @@ func (e *Engine) begin(w c.WorkspaceID) (*operation, error) {
 	return &operation{Engine: e, ctx: ctx, Change: Change{Workspace: w, Generation: g}}, nil
 }
 func (o *operation) save(k Kind, id, parent string, v any) {
+	// A transition affects a single board. Reminder planning may refine a
+	// previously staged board or dispatch (e.g. a timeout at commit time).
+	switch x := v.(type) {
+	case Task:
+		if x.Board != "" {
+			o.affected = x.Board
+		}
+	case Dispatch:
+		o.affected = x.Board
+	case Board:
+		o.affected = x.BoardID
+	}
+	if k == BoardKind || k == DispatchKind {
+		for i, ob := range o.Objects {
+			if ob.Kind == k && ob.ID == id {
+				o.Objects[i].Value = v
+				return
+			}
+		}
+	}
 	o.Objects = append(o.Objects, Object{k, id, parent, v})
 }
 func (o *operation) board(b Board) { o.save(BoardKind, string(b.BoardID), "", b) }
@@ -54,8 +78,23 @@ func (o *operation) saveWorker(w Worker) {
 	o.save(WorkerKind, string(w.WorkerID), string(w.BoardID), w)
 }
 func (o *operation) commit() error {
+	var plan reminderPlan
+	if o.affected != "" {
+		var err error
+		plan, err = o.planReminder(o.affected)
+		if err != nil {
+			return err
+		}
+	}
+
+	if o.life.Err() != nil || o.epoch != 0 && !o.current(o.epoch) {
+		return c.Failure(c.Unavailable)
+	}
 	if err := o.store.Commit(o.ctx, o.Change); err != nil {
 		return err
+	}
+	if o.affected != "" {
+		o.schedule(plan)
 	}
 	if o.after != nil {
 		o.after()
@@ -136,11 +175,20 @@ func (e *Engine) request(ctx context.Context, p Principal, r c.Request, local bo
 			if !local && (!e.current(p.Connection) || p.Caller == 0) {
 				return nil, forbidden()
 			}
-			o, err := e.begin(p.Workspace)
+			ws := p.Workspace
+			var worker Worker
+			if !local {
+				var err error
+				ws, worker, err = e.resolveWorkspace(p, r)
+				if err != nil {
+					return nil, err
+				}
+			}
+			o, err := e.begin(ws)
 			if err != nil {
 				return nil, err
 			}
-			o.principal, o.req = p, r
+			o.principal, o.req, o.worker, o.epoch = p, r, worker, p.Connection
 			return o.execute(checked)
 		})
 		if err != nil {
@@ -167,8 +215,11 @@ func (e *Engine) request(ctx context.Context, p Principal, r c.Request, local bo
 }
 
 func (o *operation) code(id c.WorkerID) string {
-	h := hmac.New(sha256.New, o.cfg.CodeKey)
-	fmt.Fprintf(h, "%s\x00%s", o.Workspace, id)
+	return o.Engine.bindingCode(o.Workspace, id)
+}
+func (e *Engine) bindingCode(ws c.WorkspaceID, id c.WorkerID) string {
+	h := hmac.New(sha256.New, e.cfg.CodeKey)
+	fmt.Fprintf(h, "%s\x00%s", ws, id)
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
@@ -186,42 +237,21 @@ func (o *operation) authorize() (RequestKey, error) {
 	case c.Plugin, c.Adapter:
 		k.Caller = fmt.Sprint(p.Caller)
 		if m == c.Bind {
-			in := input[c.BindInput](o)
-			if in.Session != p.Session {
-				return k, forbidden()
-			}
-			workers, err := list[Worker](o, WorkerKind, "")
-			if err != nil {
-				return k, err
-			}
-			for _, w := range workers {
-				if w.Status == unbound || w.Terminal != p.Session.Terminal || w.Project != p.Session.Project || !hmac.Equal([]byte(in.Code), []byte(o.code(w.WorkerID))) {
-					continue
-				}
-				if w.Binding != nil && w.Binding.Session != p.Session {
-					return k, forbidden()
-				}
-				o.worker = w
-				k.Caller += ":" + string(w.WorkerID)
-				return k, nil
-			}
-			return k, forbidden()
+			k.Caller += ":" + string(o.worker.WorkerID)
+			return k, nil
 		}
 		d := input[c.Delivery](o)
 		dispatch, err := get[Dispatch](o, DispatchKind, d.DispatchID)
 		if err != nil {
 			return k, err
 		}
-		w, err := get[Worker](o, WorkerKind, dispatch.Worker)
-		if err != nil {
-			return k, err
-		}
-		if dispatch.Delivery != d || w.Status == unbound || w.Binding == nil || w.Binding.BindingID != d.BindingID || w.Binding.Session != p.Session {
+		w := o.worker
+		if dispatch.Delivery != d || dispatch.Worker != w.WorkerID || dispatch.Board != w.BoardID {
 			return k, forbidden()
 		}
 		if m == c.Submit {
 			r := input[c.Receipt](o)
-			if p.Turn.Delivery != d || p.Turn.ID != r.TurnID || p.Turn.Outcome != r.Outcome ||
+			if p.Turn.Delivery != d || p.Turn.ID != r.TurnID || p.Turn.Outcome != r.Outcome || p.Turn.Mode != dispatch.mode() ||
 				(dispatch.Prompt != "" && dispatch.Prompt != p.Turn.PromptID) {
 				return k, forbidden()
 			}
@@ -237,7 +267,7 @@ func (o *operation) authorize() (RequestKey, error) {
 			}
 		}
 		k.Binding = d.BindingID
-		o.worker, o.delivery = w, dispatch
+		o.delivery = dispatch
 	default:
 		return k, forbidden()
 	}
@@ -319,4 +349,130 @@ func (o *operation) execute(checked *probe) (any, error) {
 func (o *operation) registration(w Worker) (jsontext.Value, error) {
 	b, err := json.Marshal(RegistrationResult{w, o.code(w.WorkerID)})
 	return b, err
+}
+
+// Resolve projects at ingress before computing a request digest. Never change a
+// saved binding to follow a directory alias that has since been redirected.
+func canonicalProject(project string) (string, error) {
+	if !filepath.IsAbs(project) {
+		return "", invalid()
+	}
+	path, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		return "", invalid()
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() {
+		return "", invalid()
+	}
+	return filepath.Clean(path), nil
+}
+
+func normalizeProjects(p *Principal, r *c.Request) error {
+	switch p.Caller {
+	case c.Manager:
+		if p.Workspace == "" || p.Session != (c.Session{}) || p.Turn != (Turn{}) {
+			return forbidden()
+		}
+		if r.Method == "worker.register" {
+			reg, err := c.DecodeObject[c.Registration](r.Payload)
+			if err != nil {
+				return err
+			}
+			if reg.Project, err = canonicalProject(reg.Project); err != nil {
+				return err
+			}
+			r.Payload, err = json.Marshal(reg)
+			return err
+		}
+	case c.Plugin, c.Adapter:
+		if p.Workspace != "" || r.Method != c.Submit && p.Turn != (Turn{}) {
+			return forbidden()
+		}
+		if r.Method == c.Submit {
+			if err := c.CheckTurnEvidence(p.Turn); err != nil {
+				return err
+			}
+		}
+		s := &p.Session
+		if s.Terminal == "" || s.Host == "" || s.SessionID == "" || s.Project == "" {
+			return invalid()
+		}
+		project, err := canonicalProject(s.Project)
+		if err != nil {
+			return forbidden()
+		}
+		s.Project = project
+		if r.Method == c.Bind {
+			in, err := c.DecodeObject[c.BindInput](r.Payload)
+			if err != nil {
+				return err
+			}
+			in.Session.Project, err = canonicalProject(in.Session.Project)
+			if err != nil || in.Session != *s {
+				return forbidden()
+			}
+			r.Payload, err = json.Marshal(in)
+			return err
+		}
+	default:
+		return forbidden()
+	}
+	return nil
+}
+
+// Called inside each FIFO pass, including after asynchronous Verify. A
+// worker's ingress never supplies a workspace. Fail closed on ambiguity.
+func (e *Engine) resolveWorkspace(p Principal, r c.Request) (c.WorkspaceID, Worker, error) {
+	if p.Caller == c.Manager {
+		return p.Workspace, Worker{}, nil
+	}
+	var code string
+	var delivery c.Delivery
+	if r.Method == c.Bind {
+		in, err := c.DecodeObject[c.BindInput](r.Payload)
+		if err != nil {
+			return "", Worker{}, err
+		}
+		code = in.Code
+	} else if err := json.Unmarshal(r.Payload, &delivery); err != nil {
+		return "", Worker{}, invalid()
+	}
+	ids, err := e.store.Workspaces(e.link)
+	if err != nil {
+		return "", Worker{}, err
+	}
+	var ws c.WorkspaceID
+	var found Worker
+	for _, id := range ids {
+		var workers []Worker
+		if err = e.store.List(e.link, id, WorkerKind, "", &workers); err != nil {
+			return "", Worker{}, err
+		}
+		for _, w := range workers {
+			if w.Terminal != p.Session.Terminal || w.Project != p.Session.Project {
+				continue
+			}
+			if r.Method == c.Bind {
+				if !hmac.Equal([]byte(code), []byte(e.bindingCode(id, w.WorkerID))) {
+					continue
+				}
+				pending := w.Status == "pending" && w.Binding == nil
+				replay := w.Status == bound && w.Binding != nil && w.Binding.Session == p.Session
+				if !pending && !replay {
+					continue
+				}
+			} else if (w.Status != bound && w.Status != closing) || w.Binding == nil || w.Binding.Session != p.Session || w.Binding.BindingID != delivery.BindingID {
+				continue
+			}
+			if ws != "" {
+				return "", Worker{}, forbidden()
+			}
+			ws, found = id, w
+		}
+	}
+	if ws == "" {
+		return "", Worker{}, forbidden()
+	}
+	return ws, found, nil
 }

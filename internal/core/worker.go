@@ -88,6 +88,7 @@ func (prev *operation) release(old Worker) error {
 	if err != nil {
 		return err
 	}
+	o.epoch = prev.epoch
 	w, err := get[Worker](o, WorkerKind, old.WorkerID)
 	if err != nil {
 		return err

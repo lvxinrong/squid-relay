@@ -3,7 +3,6 @@ package core
 import (
 	"crypto/rand"
 	"strings"
-	"time"
 
 	c "github.com/lvxinrong/squid-relay/internal/contract"
 )
@@ -100,14 +99,12 @@ func (o *operation) overview() (Overview, error) {
 				v.Reviews = append(v.Reviews, t.Round)
 			}
 		}
-		if b.Pending != "" {
-			d, err := get[Dispatch](o, DispatchKind, b.Pending)
-			if err != nil {
-				return v, err
-			}
-			if d.Alert != "" || d.Status == unresolved || (d.Status == offered && !d.ReceivedAt.IsZero() && o.cfg.AcceptTimeout > 0 && time.Since(d.ReceivedAt) >= o.cfg.AcceptTimeout) {
-				v.Alerts = append(v.Alerts, d.DispatchID)
-			}
+		alerts, _, err := o.alerts(b)
+		if err != nil {
+			return v, err
+		}
+		for _, d := range alerts {
+			v.Alerts = append(v.Alerts, d.DispatchID)
 		}
 	}
 	return v, nil

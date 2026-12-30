@@ -53,17 +53,19 @@ func (h *host) terminal() relaytest.Terminal {
 }
 
 type rig struct {
-	t           *testing.T
-	ctx         context.Context
-	path        string
-	db          *sqlite.Store
-	e           *core.Engine
-	h           *host
-	mgr, plugin core.Principal
-	board       core.Board
-	reg         core.RegistrationResult
-	binding     c.Binding
-	cfg         core.Config
+	t              *testing.T
+	ctx            context.Context
+	path           string
+	db             *sqlite.Store
+	e              *core.Engine
+	h              *host
+	mgr, plugin    core.Principal
+	board          core.Board
+	reg            core.RegistrationResult
+	binding        c.Binding
+	cfg            core.Config
+	managerProject string
+	unlink         context.CancelFunc
 }
 
 func check(t *testing.T, err error) {
@@ -75,8 +77,15 @@ func check(t *testing.T, err error) {
 func id() c.RequestID { return c.RequestID(rand.Text()) }
 func (f *rig) connect(h *host) {
 	f.h = h
-	epoch, err := f.e.Connect(f.ctx, h.terminal())
-	check(f.t, err)
+	if f.unlink != nil {
+		f.unlink()
+		check(f.t, f.e.Detach(f.ctx, f.mgr.Connection))
+	}
+	epoch := f.mgr.Connection + 7
+	link, cancel := context.WithCancel(f.ctx)
+	f.unlink = cancel
+	proxy := h.terminal()
+	check(f.t, f.e.Attach(link, epoch, &proxy))
 	f.mgr.Connection = epoch
 	f.plugin.Connection = epoch
 }
@@ -93,25 +102,34 @@ func (f *rig) open(wrap func(core.Store) core.Store) {
 	f.connect(f.h)
 }
 func (f *rig) shutdown() {
+	f.unlink()
+	f.unlink = nil
 	f.e.Close()
 	check(f.t, f.db.Close())
 }
 func setup(t *testing.T, h *host, wrap func(core.Store) core.Store) *rig {
+	t.Helper()
+	return setupConfig(t, h, wrap, core.Config{})
+}
+func setupConfig(t *testing.T, h *host, wrap func(core.Store) core.Store, cfg core.Config) *rig {
 	t.Helper()
 	if h == nil {
 		h = &host{}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	t.Cleanup(cancel)
-	f := &rig{t: t, ctx: ctx, h: h, path: filepath.Join(t.TempDir(), "db"), cfg: core.Config{Capacity: 1, CodeKey: make([]byte, 32), AcceptTimeout: time.Millisecond}}
+	cfg.Capacity = 1
+	cfg.CodeKey = make([]byte, 32)
+	f := &rig{t: t, ctx: ctx, h: h, path: filepath.Join(t.TempDir(), "db"), cfg: cfg}
 	rand.Read(f.cfg.CodeKey)
 	f.mgr = core.Principal{Workspace: "A", Caller: c.Manager}
-	f.plugin = core.Principal{Workspace: "A", Caller: c.Plugin, Session: c.Session{Terminal: "test", Host: "host", Project: "worker", SessionID: "s1"}}
+	f.managerProject = t.TempDir()
+	f.plugin = core.Principal{Caller: c.Plugin, Session: c.Session{Terminal: "test", Host: "host", Project: t.TempDir(), SessionID: "s1"}}
 	f.open(wrap)
 	t.Cleanup(f.shutdown)
-	check(t, f.e.Register(ctx, "register", core.Workspace{ID: "A", Project: "manager"}))
+	check(t, f.e.Register(ctx, "register", core.Workspace{ID: "A", Project: f.managerProject}))
 	f.board = manager[core.Board](f, "board.create", c.BoardSpec{Name: "board"})
-	f.reg = manager[core.RegistrationResult](f, "worker.register", c.Registration{BoardRef: f.board.BoardRef, Terminal: "test", Project: "worker"})
+	f.reg = manager[core.RegistrationResult](f, "worker.register", c.Registration{BoardRef: f.board.BoardRef, Terminal: "test", Project: f.plugin.Session.Project})
 	f.binding = call[c.Binding](f, f.plugin, "bind", c.Bind, c.BindInput{Session: f.plugin.Session, Code: f.reg.Code})
 	return f
 }
@@ -183,7 +201,11 @@ func (f *rig) accept(d core.Dispatch) c.Accepted {
 func (f *rig) receipt(d core.Dispatch, out c.Outcome) (core.Principal, c.Receipt) {
 	p := f.plugin
 	p.Caller = c.Adapter
-	p.Turn = core.Turn{Delivery: d.Delivery, ID: "turn-" + string(d.DispatchID), PromptID: "prompt", Outcome: out}
+	mode := c.ModeDispatch
+	if d.Previous != "" {
+		mode = c.ModeResume
+	}
+	p.Turn = core.Turn{Mode: mode, Delivery: d.Delivery, ID: "turn-" + string(d.DispatchID), PromptID: "prompt", Outcome: out}
 	r := c.Receipt{Delivery: d.Delivery, TurnID: p.Turn.ID, Outcome: out}
 	if out == c.Replied {
 		r.Answer = "  Need clarification?\n"
@@ -208,7 +230,7 @@ func review(v core.RoundView, decision c.Decision) c.Review {
 }
 
 func TestLifecycle(t *testing.T) {
-	f := setup(t, nil, nil)
+	f := setupConfig(t, nil, nil, core.Config{AcceptTimeout: time.Millisecond})
 	r := f.draft()
 	newer := manager[core.Round](f, "task.update", c.UpdateTask{TaskRef: c.TaskRef{TaskID: r.TaskID}, Draft: c.Draft{Body: "fixed"}})
 	f.deny(f.mgr, id(), "dispatch.send", r.Revision, c.Conflict)

@@ -11,6 +11,9 @@ type Workspace struct {
 	Project string        `json:"project"`
 }
 type Board struct {
+	Reminder Reminder `json:"reminder,omitzero"`
+	// An explicit offline preflight can close its attempt without clearing the fault.
+	Offline c.DispatchID `json:"offline_dispatch_id,omitempty"`
 	c.BoardRef
 	c.BoardSpec
 	Worker   c.WorkerID   `json:"worker_id,omitempty"`
@@ -71,6 +74,7 @@ type Dispatch struct {
 	Prompt      string       `json:"prompt_id,omitempty"`
 	ReceivedAt  time.Time    `json:"received_at,omitzero"`
 	Observation string       `json:"observation,omitempty"`
+	Reasons     Reasons      `json:"reasons,omitzero"`
 	Alert       c.EventKind  `json:"alert,omitempty"`
 }
 type Overview struct {
@@ -101,5 +105,6 @@ func (d *Dispatch) end(status string, b *Board) {
 	d.Status = status
 	d.Pending = false
 	d.Alert = ""
+	d.Reasons = Reasons{}
 	b.Pending = ""
 }

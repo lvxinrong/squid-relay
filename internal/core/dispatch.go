@@ -3,10 +3,18 @@ package core
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"time"
 
 	c "github.com/lvxinrong/squid-relay/internal/contract"
 )
+
+func (d Dispatch) mode() string {
+	if d.Previous != "" {
+		return c.ModeResume
+	}
+	return c.ModeDispatch
+}
 
 func (o *operation) send(rev c.Revision, previous c.DispatchID) (any, error) {
 	r, t, b, err := o.currentRound(rev.RoundID)
@@ -110,10 +118,20 @@ func (o *operation) offer(b c.Binding, d Dispatch) {
 	})
 }
 func (o *operation) recover(b c.Binding, d Dispatch) {
+	// Only the FIFO touches this snapshot. Reports committed during the probe
+	// can narrow what its reply is allowed to clear.
+	o.recoverable[d.Delivery] = Reasons{
+		Offline:    d.has(c.HostOffline),
+		Collection: d.has(c.CollectionBlocked),
+		Injection:  d.has(c.InjectionBlocked),
+	}
 	o.launch(b, func(ctx context.Context, a TerminalAdapter) func() {
 		v := observation{stage: c.Recover}
 		v.err = a.Verify(ctx, nextID(), b)
-		if v.err == nil && ctx.Err() == nil {
+		if errors.Is(v.err, ErrHostOffline) {
+			v.err = nil
+			v.recovery = c.Observation{DispatchID: d.DispatchID, Observation: "offline"}
+		} else if v.err == nil && ctx.Err() == nil {
 			v.recovery, v.err = a.Recover(ctx, nextID(), d.Delivery)
 		}
 		return o.callback(b, d, v)
@@ -139,10 +157,16 @@ func (e *Engine) backgroundError(err error) {
 func (e *Engine) Failures() <-chan error { return e.failures }
 
 func (prev *operation) observe(binding c.Binding, sent Dispatch, v observation) error {
+	var eligible Reasons
+	if v.stage == c.Recover {
+		eligible = prev.recoverable[sent.Delivery]
+		delete(prev.recoverable, sent.Delivery)
+	}
 	o, err := prev.begin(prev.Workspace)
 	if err != nil {
 		return err
 	}
+	o.epoch = prev.epoch
 	d, err := get[Dispatch](o, DispatchKind, sent.DispatchID)
 	if err != nil {
 		return err
@@ -173,9 +197,19 @@ func (prev *operation) observe(binding c.Binding, sent Dispatch, v observation) 
 		if err != nil {
 			return err
 		}
+		if v.err == nil && (v.state == c.Idle || v.state == c.Busy || v.state == c.Approval) {
+			b.Offline = ""
+		}
 		if v.err != nil || v.state != c.Idle || w.Status != bound || !d.matches(r, t, b) {
 			d.end("rejected", &b)
 			d.Observation = string(v.state)
+			if errors.Is(v.err, ErrHostOffline) {
+				d.Observation = "offline"
+			}
+			if d.Observation == "offline" {
+				d.raise(c.HostOffline)
+				b.Offline = d.DispatchID
+			}
 		} else if d.Previous == "" && !o.materialReady(r.Revision) {
 			d.end("rejected", &b)
 			d.Observation = "material_unavailable"
@@ -196,8 +230,9 @@ func (prev *operation) observe(binding c.Binding, sent Dispatch, v observation) 
 				d.end("rejected", &b)
 			} else {
 				d.Observation = "unknown"
-				d.Alert = c.CollectionBlocked
-				o.after = func() { o.recover(binding, d) }
+				if !d.has(c.HostOffline) {
+					o.after = func() { o.recover(binding, d) }
+				}
 			}
 		} else {
 			return nil
@@ -207,7 +242,7 @@ func (prev *operation) observe(binding c.Binding, sent Dispatch, v observation) 
 			return nil
 		}
 		obs := v.recovery.Observation
-		if v.err != nil || v.recovery.DispatchID != d.DispatchID {
+		if v.err != nil || c.CheckObservation(d.DispatchID, d.mode(), v.recovery) != nil {
 			obs = "unknown"
 		}
 		switch obs {
@@ -230,16 +265,24 @@ func (prev *operation) observe(binding c.Binding, sent Dispatch, v observation) 
 				d.ReceivedAt = time.Now().UTC()
 			}
 		case "offline":
-			d.Alert = c.HostOffline
+			o.raiseEvent(&d, c.HostOffline)
 		case "running":
 		default:
 			obs = "unknown"
 		}
 		d.Observation = obs
 		if obs == "unknown" {
-			d.Alert = c.CollectionBlocked
-		} else if obs != "offline" && (d.Alert == c.CollectionBlocked || d.Alert == c.HostOffline) {
-			d.Alert = ""
+			d.raise(c.CollectionBlocked)
+		} else if obs != "offline" {
+			if eligible.Collection {
+				d.clear(c.CollectionBlocked)
+			}
+			if eligible.Offline {
+				d.clear(c.HostOffline)
+			}
+			if obs == "running" && eligible.Injection {
+				d.clear(c.InjectionBlocked)
+			}
 		}
 	}
 	if w.Status == closing && !d.Pending {
@@ -253,7 +296,9 @@ func (prev *operation) observe(binding c.Binding, sent Dispatch, v observation) 
 // A persisted inspecting attempt could never have reached Dispatch. Every
 // other live attempt is probed by original ID, never sent again.
 func (e *Engine) reconcile() error {
-	ids, err := e.store.Workspaces(context.Background())
+	// Do not start any reverse calls until the entire scan succeeds.
+	var actions []func()
+	ids, err := e.store.Workspaces(e.link)
 	if err != nil {
 		return err
 	}
@@ -262,11 +307,19 @@ func (e *Engine) reconcile() error {
 		if err != nil {
 			return err
 		}
+		o.epoch = e.epoch
+		o.ctx = e.link
 		boards, err := list[Board](o, BoardKind, "")
 		if err != nil {
 			return err
 		}
 		for _, b := range boards {
+			if !e.current(o.epoch) {
+				return c.Failure(c.Unavailable)
+			}
+			if err := e.restoreReminder(id, b.BoardID, o.epoch); err != nil {
+				return err
+			}
 			if b.Pending == "" {
 				if b.Worker != "" {
 					w, err := get[Worker](o, WorkerKind, b.Worker)
@@ -274,7 +327,10 @@ func (e *Engine) reconcile() error {
 						return err
 					}
 					if w.Status == closing {
-						o.checkIdle(w)
+						if w.Binding == nil {
+							return conflict()
+						}
+						actions = append(actions, func() { o.checkIdle(w) })
 					}
 				}
 				continue
@@ -287,14 +343,20 @@ func (e *Engine) reconcile() error {
 			if err != nil {
 				return err
 			}
+			if w.Binding == nil || w.Binding.BindingID != d.BindingID {
+				return conflict()
+			}
 			if d.Status == inspecting {
 				if err := o.observe(*w.Binding, d, observation{stage: c.Inspect, state: c.Unknown}); err != nil {
 					return err
 				}
-			} else if d.Alert != c.HostOffline {
-				o.recover(*w.Binding, d)
+			} else if !d.has(c.HostOffline) {
+				actions = append(actions, func() { o.recover(*w.Binding, d) })
 			}
 		}
+	}
+	for _, action := range actions {
+		action()
 	}
 	return nil
 }

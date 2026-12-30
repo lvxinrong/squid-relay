@@ -73,7 +73,7 @@ func (o *operation) accept(d Dispatch) (any, error) {
 		o.board(b)
 	}
 	d.Status = running
-	d.Alert = ""
+	d.clear(acceptTimeout, c.AcceptBlocked)
 	r.Status = running
 	r.StateVersion++
 	r.Accepted = d.DispatchID
@@ -86,15 +86,37 @@ func (o *operation) accept(d Dispatch) (any, error) {
 	return a, nil
 }
 
+// Report and Recover can discover the same outage in either order. Record
+// its onset in the same transaction as the new active reason.
+func (o *operation) raiseEvent(d *Dispatch, kind c.EventKind) bool {
+	if d.has(kind) {
+		return false
+	}
+	d.raise(kind)
+	o.save(EventKind, rand.Text(), string(d.DispatchID), c.Event{Delivery: d.Delivery, Kind: kind})
+	return true
+}
+
 func (o *operation) report(event c.Event) (any, error) {
 	d := o.delivery
-	if !d.Pending || d.Status == inspecting || (event.Kind == c.InjectionBlocked && d.Status != running) || (event.Kind == c.AcceptBlocked && d.Status != offered) {
+	if !d.Pending || d.Status == inspecting {
 		return nil, conflict()
 	}
-	if d.Alert != event.Kind {
-		d.Alert = event.Kind
-		o.save(EventKind, rand.Text(), string(d.DispatchID), event)
+	// The hook cannot tell whether Accept committed before its response was lost.
+	if event.Kind == c.AcceptBlocked && d.Status == running {
+		event.Kind = c.InjectionBlocked
+	}
+	if (event.Kind == c.AcceptBlocked && d.Status != offered) || (event.Kind == c.InjectionBlocked && d.Status != running) {
+		return nil, conflict()
+	}
+	if o.raiseEvent(&d, event.Kind) {
 		o.dispatch(d)
+	}
+	// A fresh report can reaffirm an active reason without adding an event.
+	// Replays bypass this handler and failed commits never run after.
+	if eligible, ok := o.recoverable[d.Delivery]; ok {
+		*eligible.flag(event.Kind) = false
+		o.after = func() { o.recoverable[d.Delivery] = eligible }
 	}
 	return struct{}{}, nil
 }
@@ -150,6 +172,11 @@ func (o *operation) submit(in c.Receipt) (any, error) {
 		return nil, conflict()
 	}
 	o.save(ReceiptKind, string(d.DispatchID), string(r.RoundID), in)
+	// The collector can win the race against Offered. Preserve its independent
+	// prompt evidence so a replay cannot substitute a different prompt.
+	if d.Prompt == "" {
+		d.Prompt = o.principal.Turn.PromptID
+	}
 	d.end(string(in.Outcome), &b)
 	r.StateVersion++
 	r.ReplyVersion = string(d.DispatchID)

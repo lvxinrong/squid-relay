@@ -109,7 +109,7 @@ func TestRevokeAccept(t *testing.T) {
 
 func TestAuthorityAndReports(t *testing.T) {
 	f := setup(t, nil, nil)
-	check(t, f.e.Register(f.ctx, "register", core.Workspace{ID: "B", Project: "another"}))
+	check(t, f.e.Register(f.ctx, "register", core.Workspace{ID: "B", Project: t.TempDir()}))
 	other := f.mgr
 	other.Workspace = "B"
 	f.deny(other, id(), "board.get", f.board.BoardRef, c.Forbidden)
@@ -152,6 +152,8 @@ func TestAuthorityAndReports(t *testing.T) {
 	p = adapter
 	p.Turn.PromptID = "wrong"
 	f.deny(p, id(), c.Submit, receipt, c.Forbidden)
+	f.deny(adapter, id(), c.Report, c.Event{Delivery: d.Delivery, Kind: c.AwaitingApproval}, c.Forbidden)
+	adapter.Turn = core.Turn{}
 	ev := c.Event{Delivery: d.Delivery, Kind: c.AwaitingApproval}
 	f.deny(f.plugin, id(), c.Report, ev, c.Forbidden)
 	for range 2 {
@@ -289,7 +291,7 @@ func TestAbortAndForce(t *testing.T) {
 					return nil, nil
 				}
 				d, _ := c.DecodeObject[c.Delivery](r.Payload)
-				return c.EncodeResult(r.ID, c.Observation{DispatchID: d.DispatchID, Observation: "stopped"})
+				return c.EncodeResult(r.ID, c.Observation{DispatchID: d.DispatchID, Observation: "stopped", Mode: c.ModeDispatch})
 			}}
 			f := setup(t, h, nil)
 			r := f.draft()
@@ -394,7 +396,7 @@ func TestExclusiveBindingAndProject(t *testing.T) {
 	b := manager[core.Board](f, "board.create", c.BoardSpec{Name: "B"})
 	reg := f.reg.Registration
 	reg.BoardRef = b.BoardRef
-	reg.Project = "manager"
+	reg.Project = f.managerProject
 	f.deny(f.mgr, id(), "worker.register", reg, c.Conflict)
 	reg.Project = f.plugin.Session.Project
 	second := manager[core.RegistrationResult](f, "worker.register", reg)
@@ -412,6 +414,7 @@ func TestOfflineReconnectAndExplicitRecover(t *testing.T) {
 	d := f.send(f.draft())
 	f.accept(d)
 	p, _ := f.receipt(d, c.Replied)
+	p.Turn = core.Turn{}
 	call[struct{}](f, p, id(), c.Report, c.Event{Delivery: d.Delivery, Kind: c.HostOffline})
 	h := &host{}
 	f.connect(h)
