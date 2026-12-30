@@ -95,3 +95,50 @@ func checkCommand(caller Caller, r Request) error {
 	}
 	return nil
 }
+
+// CheckTurnEvidence validates metadata shape only. IPC must enforce caller and
+// method. Core must independently check the binding, stored prompt, expected
+// mode and receipt. Terminals such as Kimi require a nonempty prompt ID.
+func CheckTurnEvidence(t TurnEvidence) error {
+	if !t.Delivery.valid() || t.ID == "" || !validMode(t.Mode) {
+		return Failure(InvalidRequest)
+	}
+	switch t.Outcome {
+	case Replied, ExecutionError, Interrupted:
+		return nil
+	default:
+		return Failure(InvalidRequest)
+	}
+}
+
+func validMode(mode string) bool { return mode == ModeDispatch || mode == ModeResume }
+
+// CheckObservation compares a recovery reply with the original dispatch.
+// expectedMode is determined from durable state, never from the reply.
+// On failure keep the delivery unresolved. Success alone does not settle it.
+func CheckObservation(id DispatchID, expectedMode string, o Observation) error {
+	if id == "" || o.DispatchID == "" || !validMode(expectedMode) {
+		return Failure(InvalidRequest)
+	}
+	if o.DispatchID != id {
+		return Failure(Conflict)
+	}
+	switch o.Observation {
+	case "completed", "stopped":
+		if o.Mode == "" {
+			return Failure(InvalidRequest)
+		}
+	case "not_sent", "received", "running", "offline", "unknown":
+	default:
+		return Failure(InvalidRequest)
+	}
+	if o.Mode != "" {
+		if !validMode(o.Mode) {
+			return Failure(InvalidRequest)
+		}
+		if o.Mode != expectedMode {
+			return Failure(Conflict)
+		}
+	}
+	return nil
+}

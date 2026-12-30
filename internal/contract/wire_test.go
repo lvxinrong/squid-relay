@@ -23,7 +23,7 @@ func TestDocumentedMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := EncodeResult(r.ID, Observation{"D1", "running"})
+	result, err := EncodeResult(r.ID, Observation{DispatchID: "D1", Observation: "running"})
 	if err != nil || string(result) != `{"request_id":"Q7","result":{"dispatch_id":"D1","observation":"running"}}` {
 		t.Fatal(string(result), err)
 	}

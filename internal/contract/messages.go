@@ -79,6 +79,12 @@ const (
 	Unknown  SessionState = "unknown"
 )
 
+// Verification distinguishes explicit host unavailability from an IPC error.
+// Successful verification is encoded as {}.
+type Verification struct {
+	Offline bool `json:"offline,omitzero"`
+}
+
 type Inspection struct {
 	State SessionState `json:"state"`
 }
@@ -103,6 +109,8 @@ type Offered struct {
 type Observation struct {
 	DispatchID  DispatchID `json:"dispatch_id"`
 	Observation string     `json:"observation"`
+	// Required for completed/stopped, even when Submit was rejected.
+	Mode string `json:"mode,omitempty"`
 }
 
 type Outcome string
@@ -112,6 +120,21 @@ const (
 	ExecutionError Outcome = "ERROR"
 	Interrupted    Outcome = "INTERRUPTED"
 )
+
+const (
+	ModeDispatch = "dispatch"
+	ModeResume   = "resume"
+)
+
+// TurnEvidence belongs only in the adapter's trusted Submit metadata.
+// Receipt remains the business payload. A mode comes from the actual signal.
+type TurnEvidence struct {
+	Delivery
+	ID       string  `json:"id"`
+	Outcome  Outcome `json:"outcome"`
+	PromptID string  `json:"prompt_id,omitempty"`
+	Mode     string  `json:"mode"`
+}
 
 type Receipt struct {
 	Delivery
