@@ -122,7 +122,7 @@ func TestTrustedMetadataDeliveredIntact(t *testing.T) {
 	adapterSession := testSession("adapter")
 	adapterDelivery := contract.Delivery{BindingID: "B1", DispatchID: "D-adapter"}
 	turn := TurnMeta{
-		Delivery: adapterDelivery, ID: "host-turn-7", Outcome: contract.Replied, PromptID: "host-prompt-7",
+		Delivery: adapterDelivery, ID: "host-turn-7", Outcome: contract.Replied, PromptID: "host-prompt-7", Mode: contract.ModeResume,
 	}
 	adapterMeta := RequestMeta{Session: adapterSession, Turn: turn}
 	receipt := contract.Receipt{
@@ -160,9 +160,13 @@ func TestMetadataBoundaryRejectsWrongIngressFields(t *testing.T) {
 	receipt := contract.Receipt{Delivery: delivery, TurnID: "T1", Outcome: contract.Replied, Answer: "ok"}
 	event := contract.Event{Delivery: delivery, Kind: contract.AwaitingApproval}
 	session := testSession("valid")
-	turn := TurnMeta{Delivery: delivery, ID: "T1", Outcome: contract.Replied, PromptID: "P1"}
+	turn := TurnMeta{Delivery: delivery, ID: "T1", Outcome: contract.Replied, PromptID: "P1", Mode: contract.ModeDispatch}
 	invalidOutcome := turn
 	invalidOutcome.Outcome = "APPROVED"
+	missingMode := turn
+	missingMode.Mode = ""
+	invalidMode := turn
+	invalidMode.Mode = "RESUME"
 
 	for _, tc := range []struct {
 		name    string
@@ -183,6 +187,8 @@ func TestMetadataBoundaryRejectsWrongIngressFields(t *testing.T) {
 		{"adapter-turn-on-report", contract.Adapter, RequestMeta{Session: session, Turn: turn}, contract.Report, event, contract.Forbidden},
 		{"adapter-workspace", contract.Adapter, RequestMeta{Workspace: "W-A", Session: session, Turn: turn}, contract.Submit, receipt, contract.Forbidden},
 		{"adapter-invalid-outcome", contract.Adapter, RequestMeta{Session: session, Turn: invalidOutcome}, contract.Submit, receipt, contract.InvalidRequest},
+		{"adapter-missing-mode", contract.Adapter, RequestMeta{Session: session, Turn: missingMode}, contract.Submit, receipt, contract.InvalidRequest},
+		{"adapter-invalid-mode", contract.Adapter, RequestMeta{Session: session, Turn: invalidMode}, contract.Submit, receipt, contract.InvalidRequest},
 		{"core-metadata", contract.Core, RequestMeta{Workspace: "W-A"}, contract.Recover, delivery, contract.Forbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

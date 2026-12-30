@@ -17,16 +17,18 @@ import (
 )
 
 const (
-	helperModeEnv       = "RELAY_RL104_HELPER"
-	helperSocketEnv     = "RELAY_RL104_SOCKET"
-	helperStopFileEnv   = "RELAY_RL104_STOP_FILE"
-	helperTriggerEnv    = "RELAY_RL104_TRIGGER_FILE"
-	helperStartLogEnv   = "RELAY_RL104_START_LOG"
-	helperFirstFileEnv  = "RELAY_RL104_FIRST_FILE"
-	helperAttemptsEnv   = "RELAY_RL104_ATTEMPTS"
-	helperCallbackEnv   = "RELAY_RL104_CALLBACK_FILE"
-	helperParentLockEnv = "RELAY_RL104_PARENT_LOCK"
-	helperChildPIDEnv   = "RELAY_RL104_CHILD_PID_FILE"
+	helperModeEnv         = "RELAY_RL104_HELPER"
+	helperSocketEnv       = "RELAY_RL104_SOCKET"
+	helperStopFileEnv     = "RELAY_RL104_STOP_FILE"
+	helperTriggerEnv      = "RELAY_RL104_TRIGGER_FILE"
+	helperStartLogEnv     = "RELAY_RL104_START_LOG"
+	helperFirstFileEnv    = "RELAY_RL104_FIRST_FILE"
+	helperAttemptsEnv     = "RELAY_RL104_ATTEMPTS"
+	helperCallbackEnv     = "RELAY_RL104_CALLBACK_FILE"
+	helperCallbackSentEnv = "RELAY_RL104_CALLBACK_SENT_FILE"
+	helperParentLockEnv   = "RELAY_RL104_PARENT_LOCK"
+	helperChildPIDEnv     = "RELAY_RL104_CHILD_PID_FILE"
+	helperReconnectEnv    = "RELAY_RL104_RECONNECT_TRIGGER"
 )
 
 // TestMain doubles as the test-only helper executable. Only processes that
@@ -44,6 +46,8 @@ func runHelper(mode string) int {
 		return helperStay()
 	case "callback":
 		return helperCallback()
+	case "reconnect":
+		return helperReconnect()
 	case "crash-after-connect":
 		return helperCrashAfterConnect()
 	case "drop-once":
@@ -78,6 +82,7 @@ func helperStay() int {
 	conn, err := supervisor.ConnectChild(context.Background(), supervisor.ChildConfig{
 		SocketPath: os.Getenv(helperSocketEnv),
 		Handler:    helperObservation,
+		ParentPID:  os.Getppid(),
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "helper stay connect failed:", err)
@@ -94,6 +99,7 @@ func helperCallback() int {
 	conn, err := supervisor.ConnectChild(context.Background(), supervisor.ChildConfig{
 		SocketPath: os.Getenv(helperSocketEnv),
 		Handler:    helperObservation,
+		ParentPID:  os.Getppid(),
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "helper callback connect failed:", err)
@@ -104,8 +110,11 @@ func helperCallback() int {
 		meta := ipc.RequestMeta{
 			Session: contract.Session{Terminal: "kimi", Host: "H1", Project: "proj-a", SessionID: "S-adapter"},
 			Turn: ipc.TurnMeta{
-				Delivery: delivery, ID: "T-callback", Outcome: contract.Replied, PromptID: "P-callback",
+				Delivery: delivery, ID: "T-callback", Outcome: contract.Replied, PromptID: "P-callback", Mode: contract.ModeResume,
 			},
+		}
+		if sentPath := os.Getenv(helperCallbackSentEnv); sentPath != "" {
+			_ = writeMarker(sentPath, "sent\n")
 		}
 		_, callErr := conn.RequestWithMeta(conn.Context(), contract.Adapter, meta, "C-callback", contract.Submit, contract.Receipt{
 			Delivery: delivery, TurnID: "T-callback", Outcome: contract.Replied, Answer: "synthetic reply",
@@ -122,11 +131,47 @@ func helperCallback() int {
 	return 0
 }
 
+func helperReconnect() int {
+	cfg := supervisor.ChildConfig{
+		SocketPath: os.Getenv(helperSocketEnv),
+		Handler:    helperObservation,
+		ParentPID:  os.Getppid(),
+	}
+	first, err := supervisor.ConnectChild(context.Background(), cfg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "helper reconnect first connect failed:", err)
+		return 2
+	}
+	trigger := os.Getenv(helperReconnectEnv)
+	if trigger == "" {
+		fmt.Fprintln(os.Stderr, "helper reconnect trigger is empty")
+		return 2
+	}
+	for {
+		if _, err := os.Stat(trigger); err == nil {
+			break
+		}
+		select {
+		case <-first.Context().Done():
+			return 0
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	second, err := supervisor.ConnectChild(context.Background(), cfg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "helper reconnect second connect failed:", err)
+		return 3
+	}
+	<-second.Context().Done()
+	return 0
+}
+
 func helperCrashAfterConnect() int {
 	_ = appendLine(os.Getenv(helperStartLogEnv), fmt.Sprintf("%d %d\n", time.Now().UnixNano(), os.Getpid()))
 	conn, err := supervisor.ConnectChild(context.Background(), supervisor.ChildConfig{
 		SocketPath: os.Getenv(helperSocketEnv),
 		Handler:    helperObservation,
+		ParentPID:  os.Getppid(),
 	})
 	if err != nil {
 		return 2
@@ -160,6 +205,7 @@ func helperDropOnce() int {
 	conn, err := supervisor.ConnectChild(context.Background(), supervisor.ChildConfig{
 		SocketPath: os.Getenv(helperSocketEnv),
 		Handler:    handler,
+		ParentPID:  os.Getppid(),
 	})
 	if err != nil {
 		return 2
@@ -173,6 +219,7 @@ func helperIgnoreTerm() int {
 	conn, err := supervisor.ConnectChild(context.Background(), supervisor.ChildConfig{
 		SocketPath: os.Getenv(helperSocketEnv),
 		Handler:    helperObservation,
+		ParentPID:  os.Getppid(),
 	})
 	if err != nil {
 		return 2

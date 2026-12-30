@@ -19,38 +19,17 @@ type RequestMeta struct {
 	Turn      TurnMeta             `json:"turn,omitzero"`
 }
 
-// TurnMeta is independent evidence collected by an Adapter for one host turn.
-// It is carried separately from the Receipt body so Core can compare the two.
-// PromptID is optional at the transport layer when the host exposes none.
-type TurnMeta struct {
-	contract.Delivery
-	ID       string           `json:"id"`
-	Outcome  contract.Outcome `json:"outcome"`
-	PromptID string           `json:"prompt_id,omitempty"`
-}
+// TurnMeta is the frozen public turn evidence shared with Core. IPC still
+// validates its shape and ingress boundary; Core independently checks the
+// binding, prompt, expected mode and receipt.
+type TurnMeta = contract.TurnEvidence
 
 func (m RequestMeta) isZero() bool {
 	return m == RequestMeta{}
 }
 
-func (t TurnMeta) isZero() bool {
-	return t == TurnMeta{}
-}
-
 func validSession(session contract.Session) bool {
 	return session.Terminal != "" && session.Host != "" && session.Project != "" && session.SessionID != ""
-}
-
-func validTurn(turn TurnMeta) bool {
-	if turn.BindingID == "" || turn.DispatchID == "" || turn.ID == "" {
-		return false
-	}
-	switch turn.Outcome {
-	case contract.Replied, contract.ExecutionError, contract.Interrupted:
-		return true
-	default:
-		return false
-	}
 }
 
 // validateMeta enforces the trusted-ingress field boundary only. Workspace
@@ -62,14 +41,14 @@ func validateMeta(caller contract.Caller, method contract.Method, meta RequestMe
 			return contract.Failure(contract.Forbidden)
 		}
 	case contract.Manager:
-		if meta.Session != (contract.Session{}) || !meta.Turn.isZero() {
+		if meta.Session != (contract.Session{}) || meta.Turn != (TurnMeta{}) {
 			return contract.Failure(contract.Forbidden)
 		}
 		if meta.Workspace == "" {
 			return contract.Failure(contract.InvalidRequest)
 		}
 	case contract.Plugin:
-		if meta.Workspace != "" || !meta.Turn.isZero() {
+		if meta.Workspace != "" || meta.Turn != (TurnMeta{}) {
 			return contract.Failure(contract.Forbidden)
 		}
 		if !validSession(meta.Session) {
@@ -83,10 +62,10 @@ func validateMeta(caller contract.Caller, method contract.Method, meta RequestMe
 			return contract.Failure(contract.InvalidRequest)
 		}
 		if method == contract.Submit {
-			if !validTurn(meta.Turn) {
+			if err := contract.CheckTurnEvidence(meta.Turn); err != nil {
 				return contract.Failure(contract.InvalidRequest)
 			}
-		} else if !meta.Turn.isZero() {
+		} else if meta.Turn != (TurnMeta{}) {
 			return contract.Failure(contract.Forbidden)
 		}
 	default:

@@ -36,11 +36,11 @@ func testSession(label string) contract.Session {
 	}
 }
 
-func testAdapterSubmitMeta(delivery contract.Delivery, turnID string, outcome contract.Outcome, promptID string) RequestMeta {
+func testAdapterSubmitMeta(delivery contract.Delivery, turnID string, outcome contract.Outcome, promptID, mode string) RequestMeta {
 	return RequestMeta{
 		Session: testSession("adapter"),
 		Turn: TurnMeta{
-			Delivery: delivery, ID: turnID, Outcome: outcome, PromptID: promptID,
+			Delivery: delivery, ID: turnID, Outcome: outcome, PromptID: promptID, Mode: mode,
 		},
 	}
 }
@@ -168,7 +168,7 @@ func TestBidirectionalOutOfOrderResponses(t *testing.T) {
 	}()
 	go func() {
 		delivery := contract.Delivery{BindingID: "B1", DispatchID: "D1"}
-		_, err := client.RequestWithMeta(ctx, contract.Adapter, testAdapterSubmitMeta(delivery, "turn-1", contract.Replied, "prompt-1"),
+		_, err := client.RequestWithMeta(ctx, contract.Adapter, testAdapterSubmitMeta(delivery, "turn-1", contract.Replied, "prompt-1", contract.ModeDispatch),
 			"b-slow", contract.Submit, contract.Receipt{
 				Delivery: delivery, TurnID: "turn-1", Outcome: contract.Replied, Answer: "ok",
 			})
@@ -185,7 +185,7 @@ func TestBidirectionalOutOfOrderResponses(t *testing.T) {
 	}
 
 	deliveryFast := contract.Delivery{BindingID: "B1", DispatchID: "D2"}
-	fastB, err := client.RequestWithMeta(ctx, contract.Adapter, testAdapterSubmitMeta(deliveryFast, "turn-2", contract.Replied, "prompt-2"),
+	fastB, err := client.RequestWithMeta(ctx, contract.Adapter, testAdapterSubmitMeta(deliveryFast, "turn-2", contract.Replied, "prompt-2", contract.ModeResume),
 		"b-fast", contract.Submit, contract.Receipt{
 			Delivery: deliveryFast, TurnID: "turn-2", Outcome: contract.Replied, Answer: "ok",
 		})
@@ -546,7 +546,7 @@ func TestBodyCannotClaimCallerPrivileges(t *testing.T) {
 	// The same body from the trusted Adapter ingress is accepted and the
 	// handler observes the transport origin, not a body assertion.
 	delivery := contract.Delivery{BindingID: "B1", DispatchID: "D1"}
-	meta := testAdapterSubmitMeta(delivery, "T1", contract.Replied, "prompt-T1")
+	meta := testAdapterSubmitMeta(delivery, "T1", contract.Replied, "prompt-T1", contract.ModeDispatch)
 	endpoint.writeRawWithMeta(t, contract.Adapter, meta, submit)
 	resp = endpoint.readResponse(t)
 	if resp.Error != nil || resp.Result == nil {

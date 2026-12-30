@@ -424,7 +424,7 @@ func TestCallbackAndRequestInFlightWhileSubmissionHandlerBlocks(t *testing.T) {
 		wantSession := contract.Session{Terminal: "kimi", Host: "H1", Project: "proj-a", SessionID: "S-adapter"}
 		wantTurn := ipc.TurnMeta{
 			Delivery: contract.Delivery{BindingID: "B1", DispatchID: "D1"},
-			ID:       "T-callback", Outcome: contract.Replied, PromptID: "P-callback",
+			ID:       "T-callback", Outcome: contract.Replied, PromptID: "P-callback", Mode: contract.ModeResume,
 		}
 		if call.meta.Session != wantSession || call.meta.Turn != wantTurn || call.meta.Workspace != "" {
 			t.Fatalf("callback metadata=%+v, want session=%+v turn=%+v", call.meta, wantSession, wantTurn)

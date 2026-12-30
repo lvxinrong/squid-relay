@@ -19,9 +19,10 @@ var ErrInstanceLocked = errors.New("supervisor: instance lock is already held")
 // until Close. The lock file is deliberately never removed: keeping its inode
 // avoids the unlink-and-recreate race between two instances.
 type InstanceLock struct {
-	file *os.File
-	once sync.Once
-	err  error
+	mu     sync.Mutex
+	file   *os.File
+	closed bool
+	err    error
 }
 
 // AcquireInstanceLock opens path without truncating it, takes a non-blocking
@@ -69,13 +70,43 @@ func (l *InstanceLock) Close() error {
 	if l == nil {
 		return nil
 	}
-	l.once.Do(func() {
-		if l.file == nil {
-			return
-		}
-		unlockErr := syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
-		closeErr := l.file.Close()
-		l.err = errors.Join(unlockErr, closeErr)
-	})
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return l.err
+	}
+	l.closed = true
+	if l.file == nil {
+		return nil
+	}
+	unlockErr := syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
+	closeErr := l.file.Close()
+	l.err = errors.Join(unlockErr, closeErr)
 	return l.err
+}
+
+// validateBorrowedLock checks that the caller still owns an open lock for
+// exactly the configured lock file. The InstanceLock remains owned by the
+// caller; validation never closes or releases it.
+func validateBorrowedLock(lock *InstanceLock, lockPath string) error {
+	if lock == nil {
+		return fmt.Errorf("%w: borrowed lock is nil", ErrInvalidConfig)
+	}
+	lock.mu.Lock()
+	defer lock.mu.Unlock()
+	if lock.closed || lock.file == nil {
+		return fmt.Errorf("%w: borrowed lock is closed", ErrInvalidConfig)
+	}
+	heldInfo, err := lock.file.Stat()
+	if err != nil {
+		return fmt.Errorf("%w: borrowed lock is not open", ErrInvalidConfig)
+	}
+	pathInfo, err := os.Stat(lockPath)
+	if err != nil {
+		return fmt.Errorf("%w: lock path is not the held file", ErrInvalidConfig)
+	}
+	if !os.SameFile(heldInfo, pathInfo) {
+		return fmt.Errorf("%w: borrowed lock does not match LockPath", ErrInvalidConfig)
+	}
+	return nil
 }
