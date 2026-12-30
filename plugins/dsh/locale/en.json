@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Squid Relay Worker",
+    "description": "Binds the current DSH session to a Squid Relay worker after you run /relay bind with a one-time code. Relay can then deliver explicitly dispatched tasks to this native session and collect its final answer. Ordinary chat stays untouched, no model-facing Relay tools are added, and nothing registers automatically. Turning the plugin off stops new Relay deliveries in this process."
+  }
+}

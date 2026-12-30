@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Squid Relay Worker",
+    "description": "你在当前 DSH 会话中手动执行 /relay bind 并输入一次性码后，该会话成为 Squid Relay 工位。Relay 可向这个原生会话定向投递任务并收回最终原答。普通聊天不受影响，不向模型添加 Relay 工具，也不会自动注册。停用插件会停止本进程内的新投递。"
+  }
+}

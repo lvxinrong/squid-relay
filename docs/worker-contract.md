@@ -55,12 +55,16 @@ Manager 身份以专属工作区为界。Worker 无权冒用 Manager 工作区�
 ### 通信子进程装配与恢复
 
 1. 在 `internal/adapter/<terminal>/` 实现宿主操作和收件逻辑，在 `plugins/<terminal>/` 实现宿主侧入口。在 `cmd/relay/<terminal>.go` 提供 `registration`。工厂接收已限定终端的 PluginGateway 和 Collector，返回实现五种方法的 Adapter、`serve` 和 `close`。各端负责自己的错误转换、会话锁、监听、回合核实和补报。
-2. 在 [terminals.go](../cmd/relay/terminals.go) 的 `registrations` 增加一项。需要 TOML 顶层配置段时在同文件 `terminalSettings` 声明原始字段，由本端初始化时读取和校验。重复注册报冲突，未知终端拒绝。生产仅注册 Kimi。新增终端无需调整 Core、桥接、IPC 或其他终端。
+2. 在 [terminals.go](../cmd/relay/terminals.go) 的 `registrations` 增加一项。需要 TOML 顶层配置段时在同文件 `terminalSettings` 声明原始字段，由本端初始化时读取和校验。重复注册报冲突，未知终端拒绝。当前静态注册 Kimi Code 和 DSH。新增终端无需调整 Core、桥接、IPC 或其他终端。
 3. 启动时各端独立准备入口，已有绑定码也能使用。配置语法或全局配置错误仍会阻止启动。单端初始化失败时，后续针对该端的有效请求可触发一次重新初始化。同端并发请求共享进行中的尝试，健康端不重载。`worker.register` 在 Core 分配工位前准备目标入口，失败可原号重试。已发码但未绑定时，原请求可重新取得原码。绑定成功后不得重新发码。入口就绪不证明宿主在线。
 4. `serve` 应在取消时主动关闭监听和已接入的连接。服务意外返回时停止接收该端新调用，待已进入的调用结束后由 `close` 释放资源并处理未决收件。Kimi 在公共连接仍有效时为未决投递报告 `collection_blocked`，丢回包仅按原请求号补报一次。公共连接失效则由下一代连接按原单核实。初始化失败没有宿主离线证据，禁止据此上报 `host_offline`。
 5. 修复配置或套接字占用后，Manager 对未决单调用 `dispatch.recover`。先 Verify，再按原绑定和原投递读取宿主历史。证据充分时补交原回合回执，证据不足保持未决。恢复过程中不得启动执行。续做仍需显式 `dispatch.resume`。
 
-离线复验沿用 [I3 环境准备](rl-107-run.md)。从项目根目录运行下列两条命令。第二终端和关闭监听的故障开关只在独立测试副本内加入，测试构建使用模拟 KAP、真实 Kimi Adapter 和临时 HOME。两条命令均应退出 0，失败保留输出所列临时目录。
+[DSH](../cmd/relay/dsh.go) 使用固定的本机入口。Relay 监听 `~/.squid-relay/run/dsh.sock`，插件监听同目录的 `dsh-host.sock`。插件可直接使用默认配置，当前每个 Relay 实例连接一个本机 DSH 插件实例。只有 Worker 能在已打开的会话显式绑定。请先用无附件任务，非空附件会阻止执行。
+
+[TestI1DSH](../tests/rl107/dsh_test.go) 让 Kimi 和 DSH 在同一工作目录共用原生会话编号，焦点留在另一个 DSH 会话。两端同时执行时重建通信子进程，应各收回一次原答。另一次让 DSH 中断并显式续做，应有三份回执和一次提醒。测试使用正式 Relay 及两个插件，DSH 宿主和 KAP 均为替身。
+
+离线复验沿用 [I3 环境准备](rl-107-run.md)。从项目根目录运行下列两条命令。额外测试端和关闭监听的故障开关只在独立测试副本内加入，测试构建使用模拟 KAP、真实 Kimi Adapter 和临时 HOME。两条命令均应退出 0，失败保留输出所列临时目录。
 
 ```sh
 sh tests/rl107/testdata/rl108/run.sh normal

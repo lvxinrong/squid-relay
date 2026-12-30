@@ -33,6 +33,7 @@ type terminalSettings struct {
 func registrations(root string) []registration {
 	return []registration{
 		kimiRegistration(root),
+		dshRegistration(root),
 	}
 }
 

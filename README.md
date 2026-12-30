@@ -4,7 +4,7 @@
 
 `squid-relay` 是面向本机多 Agent 协作的通信工具。Manager 明确下发，Relay 按绑定送达、取回原答、记录证据。通信核心不调用模型，验收决定留给 Manager。
 
-**接入新终端从 [Worker 开发手册](WORKER.md) 开始。** [接口与报文契约](docs/worker-contract.md) 规定身份、权限、调用顺序和故障处理。首个新接入对象为 DSH。旧插件和早期实验仅留档，不要求复用或兼容。
+**接入新终端从 [Worker 开发手册](WORKER.md) 开始。** [接口与报文契约](docs/worker-contract.md) 规定身份、权限、调用顺序和故障处理。已注册 Kimi Code 与 [DSH Worker](plugins/dsh/README.md)。旧插件和早期实验仅留档，不要求复用或兼容。
 
 > **一期离线联调中。** 已在模拟宿主环境验证双进程收发。真实终端的定向投递、启动前阻断和忙时拒收需要逐端验证。
 

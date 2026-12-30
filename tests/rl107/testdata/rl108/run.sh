@@ -13,7 +13,7 @@ export HOME="$out/home" TMPDIR="$out" GOMODCACHE="$modules" GOCACHE="$out/cache"
 unset GOFLAGS SQUID_RELAY_STATE_DIR SQUID_RELAY_PLUGIN_SOCKET
 cp -R cmd internal tests go.mod go.sum "$out/src/"
 mkdir -p "$out/src/plugins"
-cp -R plugins/kimi-code "$out/src/plugins/"
+cp -R plugins/kimi-code plugins/dsh "$out/src/plugins/"
 cd "$out/src"
 go test "$@" -count=1 -run '^(TestI1|TestOnlyExplicitOffline|TestTerminalAndRetiredLink|TestCanceledGenerationBeforeConnClose)' -v ./cmd/relay
 /usr/bin/python3 -I -B tests/rl107/testdata/i3/overlay.py "$out"

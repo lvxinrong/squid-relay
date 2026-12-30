@@ -1,0 +1,4 @@
+- insert:
+    - id: squid-relay-dsh
+      name: squid-relay-dsh
+      config: {}
