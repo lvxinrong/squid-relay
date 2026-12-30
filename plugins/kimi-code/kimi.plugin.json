@@ -1,18 +1,18 @@
 {
   "name": "squid-relay",
-  "version": "0.3.0",
-  "description": "仅匹配 P3 定向试验信，从本机模拟黑板载入一次只读任务。",
+  "version": "0.4.0",
+  "description": "保留 P3 原型，并增加 RL-106 显式绑定、接单、材料注入与续做阻断。",
   "interface": {
     "displayName": "Squid Relay",
-    "shortDescription": "P3 · 定向任务注入"
+    "shortDescription": "RL-106 · 原生会话接入"
   },
   "skills": "./skills/",
   "hooks": [
     {
       "event": "UserPromptSubmit",
-      "matcher": "^\\[SQUID-RELAY:DISPATCH:P3-[0-9a-f]{16}\\]$",
-      "command": "/usr/bin/python3 -I -B ./hooks/dispatch.py",
-      "timeout": 3
+      "matcher": "^\\[SQUID-RELAY:(DISPATCH:P3-[0-9a-f]{16}|(DISPATCH|RESUME|BIND):V1:[A-Za-z0-9][A-Za-z0-9._-]{0,127})\\]$",
+      "command": "/usr/bin/python3 -I -B ./hooks/entry.py",
+      "timeout": 10
     }
   ]
 }
