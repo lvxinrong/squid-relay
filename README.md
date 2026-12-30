@@ -4,13 +4,15 @@
 
 `squid-relay` 是面向本机多 Agent 协作的通信工具。Manager 明确下发，Relay 按绑定送达、取回原答、记录证据。通信核心不调用模型，验收决定留给 Manager。
 
-> **原型验证中。** [Kimi 桌面端 P1–P4](docs/access-design.md#kimi-code-桌面端验证) 已完成定向注入和自动收件，使用模拟黑板。[DSH 试验](mvp/rl003/README.md)保留早期 MCP Proxy 等信路线。正式绑定、SQLite 接单与跨端恢复仍待验证。
+**接入新终端从 [Worker 开发手册](WORKER.md) 开始。** [接口与报文契约](docs/worker-contract.md) 规定身份、权限、调用顺序和故障处理。首个新接入对象为 DSH。旧插件和早期实验仅留档，不要求复用或兼容。
+
+> **一期离线联调中。** 已在模拟宿主环境验证双进程收发。真实终端的定向投递、启动前阻断和忙时拒收需要逐端验证。
 
 [一次来回](#一次来回) · [交互流程](#交互流程) · [接入方式](#接入方式) · [接入设计与 RL-008 至 RL-011](docs/access-design.md) · [第一轮实验](#第一轮实验) · [后续验证](#后续验证)
 
 ## Go 一期开发
 
-[RL-101 · 构建与离线复验](docs/rl-101.md)　统一入口、消息契约和测试替身已就绪。服务命令尚未接入。
+[RL-101 · 构建与离线复验](docs/rl-101.md)　记录最初工程骨架。当前终端接入要求见 [Worker 开发手册](WORKER.md)。
 
 [工程设计](docs/engineering-design.md) · [工程 ADR](docs/engineering-adr.md) · [接入契约](docs/access-design.md) · [分工与集成](docs/engineering-design.md#分工与集成)
 
