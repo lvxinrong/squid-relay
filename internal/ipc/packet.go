@@ -10,31 +10,43 @@ import (
 )
 
 // A packet is the JSON body inside a length-prefixed frame. The contract
-// request or response is kept intact under request/response. Origin is
-// transport metadata selected from a trusted local ingress; it is never read
-// from the nested contract body.
+// request or response is kept intact under request/response. Origin and Meta
+// are transport metadata selected from a trusted local ingress; they are never
+// read from the nested contract body. Seq is a connection-local transmission
+// number echoed by the response so a late reply cannot satisfy another wait.
 type packet struct {
 	Origin   contract.Caller `json:"origin,omitempty"`
+	Seq      uint64          `json:"seq"`
+	Meta     jsontext.Value  `json:"meta,omitzero"`
 	Request  jsontext.Value  `json:"request,omitzero"`
 	Response jsontext.Value  `json:"response,omitzero"`
+	metadata RequestMeta
 }
 
 func isObject(raw []byte) bool {
 	return len(raw) > 0 && jsontext.Value(raw).Kind() == '{'
 }
 
-func encodeRequestPacket(caller contract.Caller, body []byte) ([]byte, error) {
-	if !validCaller(caller) || !isObject(body) {
+func encodeRequestPacket(caller contract.Caller, seq uint64, meta RequestMeta, body []byte) ([]byte, error) {
+	if !validCaller(caller) || seq == 0 || !isObject(body) {
 		return nil, ErrProtocol
 	}
-	return json.Marshal(packet{Origin: caller, Request: jsontext.Value(body)})
+	p := packet{Origin: caller, Seq: seq, Request: jsontext.Value(body)}
+	if !meta.isZero() {
+		rawMeta, err := json.Marshal(meta)
+		if err != nil {
+			return nil, err
+		}
+		p.Meta = jsontext.Value(rawMeta)
+	}
+	return json.Marshal(p)
 }
 
-func encodeResponsePacket(body []byte) ([]byte, error) {
-	if !isObject(body) {
+func encodeResponsePacket(seq uint64, body []byte) ([]byte, error) {
+	if seq == 0 || !isObject(body) {
 		return nil, ErrProtocol
 	}
-	return json.Marshal(packet{Response: jsontext.Value(body)})
+	return json.Marshal(packet{Seq: seq, Response: jsontext.Value(body)})
 }
 
 func decodePacket(raw []byte) (packet, error) {
@@ -47,16 +59,26 @@ func decodePacket(raw []byte) (packet, error) {
 	}
 	hasRequest := len(p.Request) > 0
 	hasResponse := len(p.Response) > 0
-	if hasRequest == hasResponse {
+	if p.Seq == 0 || hasRequest == hasResponse {
 		return packet{}, ErrProtocol
 	}
 	if hasRequest {
 		if !validCaller(p.Origin) || !isObject(p.Request) {
 			return packet{}, ErrProtocol
 		}
+		if len(p.Meta) > 0 {
+			if !isObject(p.Meta) {
+				return packet{}, ErrProtocol
+			}
+			var meta RequestMeta
+			if err := json.Unmarshal(p.Meta, &meta, json.RejectUnknownMembers(true)); err != nil {
+				return packet{}, ErrProtocol
+			}
+			p.metadata = meta
+		}
 		return p, nil
 	}
-	if p.Origin != 0 || !isObject(p.Response) {
+	if p.Origin != 0 || len(p.Meta) > 0 || !isObject(p.Response) {
 		return packet{}, ErrProtocol
 	}
 	return p, nil

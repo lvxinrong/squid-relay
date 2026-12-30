@@ -42,11 +42,12 @@ type ChildSpec struct {
 }
 
 // RequestHandler receives a request already attributed by the trusted
-// transport envelope. epoch is the parent's current connection generation.
-// Callers that may block on Core submission must attach epoch to the event and
-// check Parent.IsCurrent before committing it. Handlers run concurrently with
-// IPC reads, so a blocked submission never stops response reads.
-type RequestHandler func(ctx context.Context, epoch uint64, caller contract.Caller, req contract.Request) ([]byte, error)
+// transport envelope: caller and RequestMeta came from the trusted local
+// ingress, while epoch was assigned by this parent. Callers that may block on
+// Core submission must attach epoch to the event and check Parent.IsCurrent
+// before committing it. Handlers run concurrently with IPC reads, so a blocked
+// submission never stops response reads.
+type RequestHandler func(ctx context.Context, epoch uint64, caller contract.Caller, meta ipc.RequestMeta, req contract.Request) ([]byte, error)
 
 type ParentConfig struct {
 	LockPath   string
@@ -486,7 +487,7 @@ func (p *Parent) manage() {
 				WriteTimeout:  p.cfg.WriteTimeout,
 				LocalCallers:  []contract.Caller{contract.Core},
 				RemoteCallers: []contract.Caller{contract.Plugin, contract.Adapter, contract.Manager},
-				Handler: func(ctx context.Context, caller contract.Caller, req contract.Request) ([]byte, error) {
+				MetaHandler: func(ctx context.Context, caller contract.Caller, meta ipc.RequestMeta, req contract.Request) ([]byte, error) {
 					select {
 					case <-activation:
 					case <-ctx.Done():
@@ -495,7 +496,7 @@ func (p *Parent) manage() {
 					if !p.IsCurrent(epoch) {
 						return nil, contract.Failure(contract.Unavailable)
 					}
-					return p.cfg.Handler(ctx, epoch, caller, req)
+					return p.cfg.Handler(ctx, epoch, caller, meta, req)
 				},
 			})
 			if err != nil {

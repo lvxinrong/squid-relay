@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lvxinrong/squid-relay/internal/contract"
@@ -21,8 +22,8 @@ var (
 	ErrProtocol = errors.New("ipc: protocol violation")
 	// ErrClosed reports a connection retired locally or by its peer.
 	ErrClosed = errors.New("ipc: connection closed")
-	// ErrInvalidConfig reports missing trusted caller sets, a missing
-	// handler, or invalid framing limits.
+	// ErrInvalidConfig reports missing trusted caller sets, a missing or
+	// ambiguous handler, or invalid framing limits.
 	ErrInvalidConfig = errors.New("ipc: invalid connection configuration")
 )
 
@@ -32,7 +33,16 @@ var (
 // other error sends INTERNAL. The handler runs concurrently with reads and
 // with other handlers, so it may block on a Core submission without stopping
 // response delivery.
+//
+// Handler is retained for metadata-free callers (notably Core instructions).
+// Use MetaHandler when the trusted ingress supplies RequestMeta evidence.
 type Handler func(ctx context.Context, caller contract.Caller, req contract.Request) ([]byte, error)
+
+// MetaHandler is Handler with RequestMeta delivered explicitly from the
+// trusted transport packet. The parent uses this form so Manager workspace,
+// Plugin/Adapter native session and Adapter Submit turn evidence reach Core
+// without being read from the nested contract body.
+type MetaHandler func(ctx context.Context, caller contract.Caller, meta RequestMeta, req contract.Request) ([]byte, error)
 
 type Config struct {
 	// MaxFrameBytes applies to the complete encoded transport packet. Zero
@@ -47,10 +57,13 @@ type Config struct {
 	// RemoteCallers are the only request origins this endpoint accepts.
 	// Anything outside this set is a transport protocol violation.
 	RemoteCallers []contract.Caller
-	Handler       Handler
+	// Exactly one of Handler and MetaHandler must be set.
+	Handler     Handler
+	MetaHandler MetaHandler
 }
 
 type pendingCall struct {
+	id contract.RequestID
 	ch chan callResult
 }
 
@@ -69,6 +82,8 @@ type Conn struct {
 	local        map[contract.Caller]struct{}
 	remote       map[contract.Caller]struct{}
 	handler      Handler
+	metaHandler  MetaHandler
+	nextSeq      atomic.Uint64
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -76,7 +91,7 @@ type Conn struct {
 
 	writeMu sync.Mutex
 	mu      sync.Mutex
-	pending map[contract.RequestID]*pendingCall
+	pending map[uint64]*pendingCall
 	closed  bool
 	err     error
 
@@ -85,9 +100,14 @@ type Conn struct {
 }
 
 // NewConn validates cfg, starts the read loop and returns immediately. Both
-// directions must use matching MaxFrameBytes values.
+// directions must use matching MaxFrameBytes values. Each outbound request
+// receives a new connection-local Seq for transport pairing; the business
+// request_id stays unchanged.
 func NewConn(nc net.Conn, cfg Config) (*Conn, error) {
-	if nc == nil || cfg.Handler == nil || len(cfg.LocalCallers) == 0 || len(cfg.RemoteCallers) == 0 {
+	if nc == nil || len(cfg.LocalCallers) == 0 || len(cfg.RemoteCallers) == 0 {
+		return nil, ErrInvalidConfig
+	}
+	if (cfg.Handler == nil) == (cfg.MetaHandler == nil) {
 		return nil, ErrInvalidConfig
 	}
 	if cfg.WriteTimeout < 0 {
@@ -117,10 +137,11 @@ func NewConn(nc net.Conn, cfg Config) (*Conn, error) {
 		local:        local,
 		remote:       remote,
 		handler:      cfg.Handler,
+		metaHandler:  cfg.MetaHandler,
 		ctx:          ctx,
 		cancel:       cancel,
 		done:         make(chan struct{}),
-		pending:      make(map[contract.RequestID]*pendingCall),
+		pending:      make(map[uint64]*pendingCall),
 	}
 	go c.readLoop()
 	return c, nil
@@ -143,16 +164,24 @@ func callerSet(callers []contract.Caller) (map[contract.Caller]struct{}, bool) {
 	return set, true
 }
 
-// Exchange sends one already-encoded contract request as caller and waits for
-// the response with the same request_id. On success it returns the complete
-// contract response body, including a peer error response; callers use
-// DecodeResponse or Request to distinguish result and error.
+// Exchange sends one already-encoded contract request without trusted metadata
+// and waits for the response with the same connection sequence and request_id.
+// On success it returns the complete contract response body, including a peer
+// error response; callers use DecodeResponse or Request to distinguish result
+// and error.
 //
 // Once bytes may have reached the peer, timeout, cancellation, loss of the
 // connection or any uncertain write result is reported as OUTCOME_UNKNOWN.
 // This method never resends. A connection that is already closed before a
 // send reports UNAVAILABLE because nothing was sent.
 func (c *Conn) Exchange(ctx context.Context, caller contract.Caller, rawRequest []byte) ([]byte, error) {
+	return c.ExchangeWithMeta(ctx, caller, RequestMeta{}, rawRequest)
+}
+
+// ExchangeWithMeta is Exchange with trusted ingress metadata. Both sender and
+// receiver apply validateMeta; metadata is transported outside the nested
+// contract body and cannot be supplied by that body.
+func (c *Conn) ExchangeWithMeta(ctx context.Context, caller contract.Caller, meta RequestMeta, rawRequest []byte) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -166,7 +195,11 @@ func (c *Conn) Exchange(ctx context.Context, caller contract.Caller, rawRequest 
 	if err != nil {
 		return nil, err
 	}
-	frame, err := encodeRequestPacket(caller, rawRequest)
+	if err := validateMeta(caller, req.Method, meta); err != nil {
+		return nil, err
+	}
+	seq := c.nextSeq.Add(1)
+	frame, err := encodeRequestPacket(caller, seq, meta, rawRequest)
 	if err != nil {
 		return nil, contract.Failure(contract.InvalidRequest)
 	}
@@ -174,26 +207,17 @@ func (c *Conn) Exchange(ctx context.Context, caller contract.Caller, rawRequest 
 		return nil, ErrFrameTooLarge
 	}
 
-	entry := &pendingCall{ch: make(chan callResult, 1)}
+	entry := &pendingCall{id: req.ID, ch: make(chan callResult, 1)}
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
 		return nil, contract.Failure(contract.Unavailable)
 	}
-	if _, exists := c.pending[req.ID]; exists {
-		c.mu.Unlock()
-		return nil, contract.Failure(contract.Conflict)
-	}
-	c.pending[req.ID] = entry
+	c.pending[seq] = entry
 	c.mu.Unlock()
 
 	if err := c.writeFrame(ctx, frame); err != nil {
-		c.mu.Lock()
-		cur, stillPending := c.pending[req.ID]
-		if stillPending && cur == entry {
-			delete(c.pending, req.ID)
-		}
-		c.mu.Unlock()
+		stillPending := c.dropPending(seq, entry)
 		if stillPending {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return nil, err
@@ -212,13 +236,7 @@ func (c *Conn) Exchange(ctx context.Context, caller contract.Caller, rawRequest 
 	case result := <-entry.ch:
 		return result.body, result.err
 	case <-ctx.Done():
-		c.mu.Lock()
-		cur, stillPending := c.pending[req.ID]
-		if stillPending && cur == entry {
-			delete(c.pending, req.ID)
-		}
-		c.mu.Unlock()
-		if stillPending {
+		if c.dropPending(seq, entry) {
 			return nil, contract.Failure(contract.OutcomeUnknown)
 		}
 		// The response or shutdown result was already assigned to this call.
@@ -227,14 +245,32 @@ func (c *Conn) Exchange(ctx context.Context, caller contract.Caller, rawRequest 
 	}
 }
 
-// Request encodes and sends one contract request, then returns either its
-// raw result object or the peer's stable fault.
+func (c *Conn) dropPending(seq uint64, entry *pendingCall) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	current, ok := c.pending[seq]
+	if !ok || current != entry {
+		return false
+	}
+	delete(c.pending, seq)
+	return true
+}
+
+// Request encodes and sends one contract request without metadata, then
+// returns either its raw result object or the peer's stable fault.
 func (c *Conn) Request(ctx context.Context, caller contract.Caller, id contract.RequestID, method contract.Method, payload any) ([]byte, error) {
+	return c.RequestWithMeta(ctx, caller, RequestMeta{}, id, method, payload)
+}
+
+// RequestWithMeta encodes a request that carries trusted ingress metadata and
+// returns its raw result object or the peer's stable fault. The business
+// request_id is never rewritten; each transmission gets its own Seq.
+func (c *Conn) RequestWithMeta(ctx context.Context, caller contract.Caller, meta RequestMeta, id contract.RequestID, method contract.Method, payload any) ([]byte, error) {
 	raw, err := contract.EncodeRequest(id, method, payload)
 	if err != nil {
 		return nil, err
 	}
-	response, err := c.Exchange(ctx, caller, raw)
+	response, err := c.ExchangeWithMeta(ctx, caller, meta, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -299,7 +335,7 @@ func (c *Conn) readLoop() {
 			return
 		}
 		if len(p.Response) > 0 {
-			if err := c.receiveResponse(p.Response); err != nil {
+			if err := c.receiveResponse(p.Seq, p.Response); err != nil {
 				c.shutdown(ErrProtocol)
 				return
 			}
@@ -309,11 +345,11 @@ func (c *Conn) readLoop() {
 			c.shutdown(ErrProtocol)
 			return
 		}
-		go c.handleIncoming(p.Origin, p.Request)
+		go c.handleIncoming(p.Origin, p.Seq, p.metadata, p.Request)
 	}
 }
 
-func (c *Conn) receiveResponse(raw []byte) error {
+func (c *Conn) receiveResponse(seq uint64, raw []byte) error {
 	id, err := messageID(raw)
 	if err != nil {
 		return err
@@ -322,9 +358,13 @@ func (c *Conn) receiveResponse(raw []byte) error {
 		return err
 	}
 	c.mu.Lock()
-	entry, pending := c.pending[id]
+	entry, pending := c.pending[seq]
+	if pending && entry.id != id {
+		c.mu.Unlock()
+		return ErrProtocol
+	}
 	if pending {
-		delete(c.pending, id)
+		delete(c.pending, seq)
 	}
 	c.mu.Unlock()
 	if pending {
@@ -334,7 +374,7 @@ func (c *Conn) receiveResponse(raw []byte) error {
 	return nil
 }
 
-func (c *Conn) handleIncoming(caller contract.Caller, raw []byte) {
+func (c *Conn) handleIncoming(caller contract.Caller, seq uint64, meta RequestMeta, raw []byte) {
 	req, err := contract.DecodeRequest(caller, raw)
 	if err != nil {
 		id, idErr := messageID(raw)
@@ -342,19 +382,28 @@ func (c *Conn) handleIncoming(caller contract.Caller, raw []byte) {
 			c.shutdown(ErrProtocol)
 			return
 		}
-		c.sendFailure(id, faultCode(err))
+		c.sendFailure(seq, id, faultCode(err))
 		return
 	}
-	response, err := c.invoke(caller, req)
+	if err := validateMeta(caller, req.Method, meta); err != nil {
+		c.sendFailure(seq, req.ID, faultCode(err))
+		return
+	}
+	var response []byte
+	if c.metaHandler != nil {
+		response, err = c.invokeMeta(caller, meta, req)
+	} else {
+		response, err = c.invokeLegacy(caller, req)
+	}
 	if err != nil {
 		response, _ = contract.EncodeFailure(req.ID, faultCode(err))
 	} else if _, decodeErr := contract.DecodeResponse(req.ID, response); decodeErr != nil {
 		response, _ = contract.EncodeFailure(req.ID, contract.Internal)
 	}
-	c.sendResponse(req.ID, response)
+	c.sendResponse(seq, req.ID, response)
 }
 
-func (c *Conn) invoke(caller contract.Caller, req contract.Request) (response []byte, err error) {
+func (c *Conn) invokeLegacy(caller contract.Caller, req contract.Request) (response []byte, err error) {
 	defer func() {
 		if recover() != nil {
 			response = nil
@@ -364,17 +413,27 @@ func (c *Conn) invoke(caller contract.Caller, req contract.Request) (response []
 	return c.handler(c.ctx, caller, req)
 }
 
-func (c *Conn) sendFailure(id contract.RequestID, code contract.Code) {
+func (c *Conn) invokeMeta(caller contract.Caller, meta RequestMeta, req contract.Request) (response []byte, err error) {
+	defer func() {
+		if recover() != nil {
+			response = nil
+			err = contract.Failure(contract.Internal)
+		}
+	}()
+	return c.metaHandler(c.ctx, caller, meta, req)
+}
+
+func (c *Conn) sendFailure(seq uint64, id contract.RequestID, code contract.Code) {
 	response, err := contract.EncodeFailure(id, contract.Failure(code).Code)
 	if err != nil {
 		c.shutdown(ErrProtocol)
 		return
 	}
-	c.sendResponse(id, response)
+	c.sendResponse(seq, id, response)
 }
 
-func (c *Conn) sendResponse(id contract.RequestID, response []byte) {
-	frame, err := encodeResponsePacket(response)
+func (c *Conn) sendResponse(seq uint64, id contract.RequestID, response []byte) {
+	frame, err := encodeResponsePacket(seq, response)
 	if err == nil && len(frame) > int(c.maxFrame) {
 		err = ErrFrameTooLarge
 	}
@@ -384,7 +443,7 @@ func (c *Conn) sendResponse(id contract.RequestID, response []byte) {
 			c.shutdown(ErrProtocol)
 			return
 		}
-		frame, err = encodeResponsePacket(fallback)
+		frame, err = encodeResponsePacket(seq, fallback)
 		if err != nil || len(frame) > int(c.maxFrame) {
 			c.shutdown(ErrFrameTooLarge)
 			return
@@ -406,7 +465,7 @@ func (c *Conn) shutdown(cause error) {
 		c.closed = true
 		c.err = cause
 		pending := c.pending
-		c.pending = make(map[contract.RequestID]*pendingCall)
+		c.pending = make(map[uint64]*pendingCall)
 		c.mu.Unlock()
 
 		c.cancel()

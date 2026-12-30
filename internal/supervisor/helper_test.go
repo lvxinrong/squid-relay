@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lvxinrong/squid-relay/internal/contract"
+	"github.com/lvxinrong/squid-relay/internal/ipc"
 	"github.com/lvxinrong/squid-relay/internal/supervisor"
 )
 
@@ -99,9 +100,15 @@ func helperCallback() int {
 		return 2
 	}
 	go func() {
-		_, callErr := conn.Request(conn.Context(), contract.Adapter, "C-callback", contract.Submit, contract.Receipt{
-			Delivery: contract.Delivery{BindingID: "B1", DispatchID: "D1"},
-			TurnID:   "T-callback", Outcome: contract.Replied, Answer: "synthetic reply",
+		delivery := contract.Delivery{BindingID: "B1", DispatchID: "D1"}
+		meta := ipc.RequestMeta{
+			Session: contract.Session{Terminal: "kimi", Host: "H1", Project: "proj-a", SessionID: "S-adapter"},
+			Turn: ipc.TurnMeta{
+				Delivery: delivery, ID: "T-callback", Outcome: contract.Replied, PromptID: "P-callback",
+			},
+		}
+		_, callErr := conn.RequestWithMeta(conn.Context(), contract.Adapter, meta, "C-callback", contract.Submit, contract.Receipt{
+			Delivery: delivery, TurnID: "T-callback", Outcome: contract.Replied, Answer: "synthetic reply",
 		})
 		result := "ok\n"
 		if callErr != nil {

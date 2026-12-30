@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/lvxinrong/squid-relay/internal/contract"
+	"github.com/lvxinrong/squid-relay/internal/ipc"
 	"github.com/lvxinrong/squid-relay/internal/supervisor"
 )
 
@@ -29,7 +30,7 @@ func shortDir(t *testing.T) string {
 	return dir
 }
 
-func parentObservationHandler(_ context.Context, _ uint64, _ contract.Caller, req contract.Request) ([]byte, error) {
+func parentObservationHandler(_ context.Context, _ uint64, _ contract.Caller, _ ipc.RequestMeta, req contract.Request) ([]byte, error) {
 	if req.Method != contract.Recover {
 		return nil, contract.Failure(contract.InvalidRequest)
 	}
@@ -379,15 +380,19 @@ func TestCallbackAndRequestInFlightWhileSubmissionHandlerBlocks(t *testing.T) {
 	dir := shortDir(t)
 	socket := filepath.Join(dir, "relay.sock")
 	callbackFile := filepath.Join(dir, "callback-result")
-	entered := make(chan contract.RequestID, 1)
+	type callbackCall struct {
+		id   contract.RequestID
+		meta ipc.RequestMeta
+	}
+	entered := make(chan callbackCall, 1)
 	release := make(chan struct{})
-	handler := func(ctx context.Context, _ uint64, caller contract.Caller, req contract.Request) ([]byte, error) {
+	handler := func(ctx context.Context, _ uint64, caller contract.Caller, meta ipc.RequestMeta, req contract.Request) ([]byte, error) {
 		switch req.Method {
 		case contract.Submit:
 			if caller != contract.Adapter {
 				return nil, contract.Failure(contract.Forbidden)
 			}
-			entered <- req.ID
+			entered <- callbackCall{id: req.ID, meta: meta}
 			select {
 			case <-release:
 				return contract.EncodeResult(req.ID, struct{}{})
@@ -395,7 +400,7 @@ func TestCallbackAndRequestInFlightWhileSubmissionHandlerBlocks(t *testing.T) {
 				return nil, contract.Failure(contract.Unavailable)
 			}
 		case contract.Recover:
-			return parentObservationHandler(ctx, 0, caller, req)
+			return parentObservationHandler(ctx, 0, caller, meta, req)
 		default:
 			return nil, contract.Failure(contract.InvalidRequest)
 		}
@@ -412,9 +417,17 @@ func TestCallbackAndRequestInFlightWhileSubmissionHandlerBlocks(t *testing.T) {
 	parent := startParent(t, cfg)
 
 	select {
-	case id := <-entered:
-		if id != "C-callback" {
-			t.Fatalf("callback request id=%q", id)
+	case call := <-entered:
+		if call.id != "C-callback" {
+			t.Fatalf("callback request id=%q", call.id)
+		}
+		wantSession := contract.Session{Terminal: "kimi", Host: "H1", Project: "proj-a", SessionID: "S-adapter"}
+		wantTurn := ipc.TurnMeta{
+			Delivery: contract.Delivery{BindingID: "B1", DispatchID: "D1"},
+			ID:       "T-callback", Outcome: contract.Replied, PromptID: "P-callback",
+		}
+		if call.meta.Session != wantSession || call.meta.Turn != wantTurn || call.meta.Workspace != "" {
+			t.Fatalf("callback metadata=%+v, want session=%+v turn=%+v", call.meta, wantSession, wantTurn)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("child callback did not reach a blocked Core submission")

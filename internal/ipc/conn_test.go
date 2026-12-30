@@ -22,6 +22,29 @@ func testConfig(handler Handler) Config {
 	}
 }
 
+func testConfigMeta(handler MetaHandler) Config {
+	return Config{
+		LocalCallers:  allCallers,
+		RemoteCallers: allCallers,
+		MetaHandler:   handler,
+	}
+}
+
+func testSession(label string) contract.Session {
+	return contract.Session{
+		Terminal: "kimi", Host: "host-" + label, Project: "proj-" + label, SessionID: contract.SessionID("session-" + label),
+	}
+}
+
+func testAdapterSubmitMeta(delivery contract.Delivery, turnID string, outcome contract.Outcome, promptID string) RequestMeta {
+	return RequestMeta{
+		Session: testSession("adapter"),
+		Turn: TurnMeta{
+			Delivery: delivery, ID: turnID, Outcome: outcome, PromptID: promptID,
+		},
+	}
+}
+
 func testContext(t *testing.T) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -144,10 +167,11 @@ func TestBidirectionalOutOfOrderResponses(t *testing.T) {
 		slowA <- err
 	}()
 	go func() {
-		_, err := client.Request(ctx, contract.Adapter, "b-slow", contract.Submit, contract.Receipt{
-			Delivery: contract.Delivery{BindingID: "B1", DispatchID: "D1"},
-			TurnID:   "turn-1", Outcome: contract.Replied, Answer: "ok",
-		})
+		delivery := contract.Delivery{BindingID: "B1", DispatchID: "D1"}
+		_, err := client.RequestWithMeta(ctx, contract.Adapter, testAdapterSubmitMeta(delivery, "turn-1", contract.Replied, "prompt-1"),
+			"b-slow", contract.Submit, contract.Receipt{
+				Delivery: delivery, TurnID: "turn-1", Outcome: contract.Replied, Answer: "ok",
+			})
 		slowB <- err
 	}()
 	seen := map[contract.RequestID]bool{}
@@ -160,10 +184,11 @@ func TestBidirectionalOutOfOrderResponses(t *testing.T) {
 		}
 	}
 
-	fastB, err := client.Request(ctx, contract.Adapter, "b-fast", contract.Submit, contract.Receipt{
-		Delivery: contract.Delivery{BindingID: "B1", DispatchID: "D2"},
-		TurnID:   "turn-2", Outcome: contract.Replied, Answer: "ok",
-	})
+	deliveryFast := contract.Delivery{BindingID: "B1", DispatchID: "D2"}
+	fastB, err := client.RequestWithMeta(ctx, contract.Adapter, testAdapterSubmitMeta(deliveryFast, "turn-2", contract.Replied, "prompt-2"),
+		"b-fast", contract.Submit, contract.Receipt{
+			Delivery: deliveryFast, TurnID: "turn-2", Outcome: contract.Replied, Answer: "ok",
+		})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,32 +312,67 @@ func TestDisconnectReturnsOutcomeUnknownWithoutReplay(t *testing.T) {
 	}
 }
 
-func TestDuplicateInFlightRequestIDRejected(t *testing.T) {
-	started := make(chan struct{})
-	release := make(chan struct{})
-	var calls atomic.Int32
+func TestSameRequestIDConcurrentCallsPairBySequence(t *testing.T) {
+	started := make(chan contract.DispatchID, 2)
+	releaseD1 := make(chan struct{})
+	releaseD2 := make(chan struct{})
 	handler := func(_ context.Context, _ contract.Caller, req contract.Request) ([]byte, error) {
-		calls.Add(1)
-		close(started)
-		<-release
-		return observationReply(req.ID, "one")
+		delivery, err := contract.DecodeObject[contract.Delivery](req.Payload)
+		if err != nil {
+			return nil, err
+		}
+		started <- delivery.DispatchID
+		if delivery.DispatchID == "D1" {
+			<-releaseD1
+		} else {
+			<-releaseD2
+		}
+		return contract.EncodeResult(req.ID, contract.Observation{
+			DispatchID: delivery.DispatchID, Observation: "reply-" + string(delivery.DispatchID),
+		})
 	}
 	client, _ := newConnPair(t, testConfig(handler), testConfig(handler))
 	ctx := testContext(t)
-	first := make(chan error, 1)
-	go func() {
-		_, err := client.Request(ctx, contract.Core, "Q-same", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
-		first <- err
-	}()
-	<-started
-	_, err := client.Request(ctx, contract.Core, "Q-same", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D2"})
-	requireFaultCode(t, err, contract.Conflict)
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("duplicate reached handler: calls=%d", got)
+	type observationResult struct {
+		raw []byte
+		err error
 	}
-	close(release)
-	if err := <-first; err != nil {
-		t.Fatal(err)
+	result1 := make(chan observationResult, 1)
+	result2 := make(chan observationResult, 1)
+	go func() {
+		raw, err := client.Request(ctx, contract.Core, "Q-same", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+		result1 <- observationResult{raw, err}
+	}()
+	go func() {
+		raw, err := client.Request(ctx, contract.Core, "Q-same", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D2"})
+		result2 <- observationResult{raw, err}
+	}()
+	seen := map[contract.DispatchID]bool{}
+	for len(seen) < 2 {
+		select {
+		case id := <-started:
+			seen[id] = true
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	close(releaseD2)
+	got2 := <-result2
+	if got2.err != nil {
+		t.Fatal(got2.err)
+	}
+	obs2, err := contract.DecodeObject[contract.Observation](got2.raw)
+	if err != nil || obs2.DispatchID != "D2" {
+		t.Fatalf("first completed reply=%+v err=%v", obs2, err)
+	}
+	close(releaseD1)
+	got1 := <-result1
+	if got1.err != nil {
+		t.Fatal(got1.err)
+	}
+	obs1, err := contract.DecodeObject[contract.Observation](got1.raw)
+	if err != nil || obs1.DispatchID != "D1" {
+		t.Fatalf("second completed reply=%+v err=%v", obs1, err)
 	}
 }
 
@@ -378,13 +438,15 @@ func TestRetiredConnectionReplyCannotResolveReplacement(t *testing.T) {
 }
 
 type rawEndpoint struct {
-	conn *Conn
-	peer net.Conn
-	seen chan rawCall
+	conn    *Conn
+	peer    net.Conn
+	seen    chan rawCall
+	nextSeq uint64
 }
 
 type rawCall struct {
 	caller contract.Caller
+	meta   RequestMeta
 	req    contract.Request
 }
 
@@ -392,14 +454,14 @@ func newRawEndpoint(t *testing.T, remoteCallers []contract.Caller) *rawEndpoint 
 	t.Helper()
 	serverNet, peerNet := net.Pipe()
 	seen := make(chan rawCall, 4)
-	handler := func(_ context.Context, caller contract.Caller, req contract.Request) ([]byte, error) {
-		seen <- rawCall{caller: caller, req: req}
+	handler := func(_ context.Context, caller contract.Caller, meta RequestMeta, req contract.Request) ([]byte, error) {
+		seen <- rawCall{caller: caller, meta: meta, req: req}
 		return contract.EncodeResult(req.ID, struct{}{})
 	}
 	server, err := NewConn(serverNet, Config{
 		LocalCallers:  []contract.Caller{contract.Core},
 		RemoteCallers: remoteCallers,
-		Handler:       handler,
+		MetaHandler:   handler,
 	})
 	if err != nil {
 		_ = serverNet.Close()
@@ -415,7 +477,13 @@ func newRawEndpoint(t *testing.T, remoteCallers []contract.Caller) *rawEndpoint 
 
 func (e *rawEndpoint) writeRaw(t *testing.T, caller contract.Caller, body []byte) {
 	t.Helper()
-	frame, err := encodeRequestPacket(caller, body)
+	e.writeRawWithMeta(t, caller, RequestMeta{}, body)
+}
+
+func (e *rawEndpoint) writeRawWithMeta(t *testing.T, caller contract.Caller, meta RequestMeta, body []byte) {
+	t.Helper()
+	e.nextSeq++
+	frame, err := encodeRequestPacket(caller, e.nextSeq, meta, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,7 +545,9 @@ func TestBodyCannotClaimCallerPrivileges(t *testing.T) {
 
 	// The same body from the trusted Adapter ingress is accepted and the
 	// handler observes the transport origin, not a body assertion.
-	endpoint.writeRaw(t, contract.Adapter, submit)
+	delivery := contract.Delivery{BindingID: "B1", DispatchID: "D1"}
+	meta := testAdapterSubmitMeta(delivery, "T1", contract.Replied, "prompt-T1")
+	endpoint.writeRawWithMeta(t, contract.Adapter, meta, submit)
 	resp = endpoint.readResponse(t)
 	if resp.Error != nil || resp.Result == nil {
 		t.Fatalf("adapter response=%+v", resp)
@@ -485,6 +555,9 @@ func TestBodyCannotClaimCallerPrivileges(t *testing.T) {
 	call := <-endpoint.seen
 	if call.caller != contract.Adapter || call.req.Method != contract.Submit {
 		t.Fatalf("handler saw caller=%d method=%s", call.caller, call.req.Method)
+	}
+	if call.meta != meta {
+		t.Fatalf("handler metadata=%+v, want %+v", call.meta, meta)
 	}
 }
 
