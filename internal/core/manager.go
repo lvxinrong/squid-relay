@@ -151,10 +151,10 @@ func (o *operation) mutate(checked *probe) (any, error) {
 		return w, nil
 	case "user.force":
 		p := input[forceInput](o)
-		if strings.TrimSpace(p.Reason) == "" || p.Worker == "" {
+		if strings.TrimSpace(p.Reason) == "" || p.Worker == "" || strings.TrimSpace(string(p.Binding)) == "" {
 			return nil, invalid()
 		}
-		return o.unregister(p.Worker, p.Reason)
+		return o.unregister(p.Worker, p.Binding, p.Reason)
 	case "board.create":
 		b := Board{BoardRef: c.BoardRef{BoardID: c.BoardID(rand.Text())}, BoardSpec: input[c.BoardSpec](o)}
 		o.board(b)
@@ -183,7 +183,7 @@ func (o *operation) mutate(checked *probe) (any, error) {
 		o.saveWorker(w)
 		return w, nil
 	case "worker.unregister":
-		return o.unregister(input[c.WorkerRef](o).WorkerID, "")
+		return o.unregister(input[c.WorkerRef](o).WorkerID, "", "")
 	case c.Bind:
 		w := o.worker
 		if w.Status != "pending" {

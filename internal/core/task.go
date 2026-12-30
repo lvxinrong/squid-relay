@@ -95,6 +95,20 @@ func (o *operation) cancelTask(id c.TaskID) (any, error) {
 	if t.closed() {
 		return nil, conflict()
 	}
+	if t.Status == pendingReview {
+		// Invalidate only the current review snapshot. The receipt and
+		// immutable reply version remain available as delivery history.
+		r, err := get[Round](o, RoundKind, t.Round)
+		if err != nil {
+			return nil, err
+		}
+		if r.TaskID != t.TaskID || r.Status != pendingReview {
+			return nil, conflict()
+		}
+		r.Status = canceled
+		r.StateVersion++
+		o.round(r)
+	}
 	if t.Board != "" {
 		b, err := get[Board](o, BoardKind, t.Board)
 		if err != nil {

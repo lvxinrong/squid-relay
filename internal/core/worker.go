@@ -6,12 +6,16 @@ import (
 	c "github.com/lvxinrong/squid-relay/internal/contract"
 )
 
-func (o *operation) unregister(id c.WorkerID, reason string) (any, error) {
+func (o *operation) unregister(id c.WorkerID, expected c.BindingID, reason string) (any, error) {
 	w, err := get[Worker](o, WorkerKind, id)
 	if err != nil {
 		return nil, err
 	}
 	if w.Status == unbound {
+		return nil, conflict()
+	}
+	force := o.req.Method == "user.force"
+	if force && (w.Binding == nil || w.Binding.BindingID != expected) {
 		return nil, conflict()
 	}
 	b, err := get[Board](o, BoardKind, w.BoardID)
@@ -21,7 +25,6 @@ func (o *operation) unregister(id c.WorkerID, reason string) (any, error) {
 	if b.Worker != id {
 		return nil, conflict()
 	}
-	force := reason != ""
 	if b.Pending != "" {
 		d, err := get[Dispatch](o, DispatchKind, b.Pending)
 		if err != nil {

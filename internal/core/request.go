@@ -14,8 +14,9 @@ import (
 )
 
 type forceInput struct {
-	Worker c.WorkerID
-	Reason string
+	Worker  c.WorkerID
+	Binding c.BindingID
+	Reason  string
 }
 
 type operation struct {

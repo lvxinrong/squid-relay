@@ -296,7 +296,7 @@ func TestAbortAndForce(t *testing.T) {
 			d := f.send(r)
 			f.accept(d)
 			if force {
-				check(t, f.e.ForceUnregister(f.ctx, id(), "A", f.reg.WorkerID, "user request"))
+				check(t, f.e.ForceUnregister(f.ctx, id(), "A", f.reg.WorkerID, f.binding.BindingID, "user request"))
 				f.deny(f.plugin, id(), c.Accept, d.Delivery, c.Forbidden)
 			}
 			action := c.RoundAction{RoundRef: c.RoundRef{RoundID: r.RoundID}, Reason: "no response"}
@@ -356,20 +356,20 @@ func TestUnknownRecovery(t *testing.T) {
 	}
 }
 
-type failAccept struct {
+type failNextCommit struct {
 	core.Store
 	fail atomic.Bool
 }
 
-func (s *failAccept) Commit(ctx context.Context, ch core.Change) error {
-	if ch.Request != nil && ch.Request.Method == c.Accept && s.fail.Swap(false) {
+func (s *failNextCommit) Commit(ctx context.Context, ch core.Change) error {
+	if ch.Request != nil && s.fail.Swap(false) {
 		// A real SQLite constraint violation after the board and round writes.
 		ch.Objects = append(ch.Objects, core.Object{Kind: core.EventKind, ID: "", Value: struct{}{}})
 	}
 	return s.Store.Commit(ctx, ch)
 }
 func TestAcceptRollback(t *testing.T) {
-	failure := &failAccept{}
+	failure := &failNextCommit{}
 	f := setup(t, nil, func(s core.Store) core.Store { failure.Store = s; return failure })
 	first := f.draft()
 	d := f.send(first)

@@ -183,8 +183,11 @@ func (e *Engine) Handle(ctx context.Context, p Principal, raw []byte) (jsontext.
 func (e *Engine) Register(ctx context.Context, id c.RequestID, w Workspace) error {
 	return e.local(ctx, id, w.ID, "user.register", w)
 }
-func (e *Engine) ForceUnregister(ctx context.Context, id c.RequestID, w c.WorkspaceID, worker c.WorkerID, reason string) error {
-	return e.local(ctx, id, w, "user.force", forceInput{worker, reason})
+
+// ForceUnregister targets the binding confirmed by the user. Never resolve
+// a replacement binding on behalf of an earlier confirmation.
+func (e *Engine) ForceUnregister(ctx context.Context, id c.RequestID, w c.WorkspaceID, worker c.WorkerID, expected c.BindingID, reason string) error {
+	return e.local(ctx, id, w, "user.force", forceInput{Worker: worker, Binding: expected, Reason: reason})
 }
 
 func nextID() c.RequestID { return c.RequestID(rand.Text()) }

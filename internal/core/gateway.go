@@ -156,6 +156,10 @@ func (o *operation) submit(in c.Receipt) (any, error) {
 	switch in.Outcome {
 	case c.Replied:
 		r.Status = pendingReview
+		if t.Cancel {
+			// Collection and cancellation commit as one transition.
+			r.Status = canceled
+		}
 	case c.ExecutionError:
 		r.Status = failed
 	case c.Interrupted:
