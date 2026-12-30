@@ -18,7 +18,7 @@ func hostWithObservations(states ...string) *host {
 		if i >= len(states) {
 			return nil, c.Failure(c.Conflict)
 		}
-		d, err := c.DecodeObject[c.Delivery](r.Payload)
+		d, err := c.DecodeObject[c.Target](r.Payload)
 		if err != nil {
 			return nil, err
 		}

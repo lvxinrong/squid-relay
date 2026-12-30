@@ -29,9 +29,9 @@ main 在开库前取锁，关库后释放。借锁不归 Supervisor 回收，锁
 |---|---|---|---|
 | Verify | Binding | error | Verification，成功 `{}`，明确离线 `{"offline":true}`，身份不符 FORBIDDEN |
 | Inspect | Binding | SessionState, error | Inspection，通信不可用 UNAVAILABLE |
-| Dispatch | Delivery | Offered, error | D1 受理，回包丢失 OUTCOME_UNKNOWN |
-| Recover | Delivery | Observation, error | D2 完成，mode=resume，原号不符 CONFLICT |
-| Resume | ResumeInput | Offered, error | D2 关联 D1，忙时 WORKER_BUSY |
+| Dispatch | Target | Offered, error | D1 受理，回包丢失 OUTCOME_UNKNOWN |
+| Recover | Target | Observation, error | D2 完成，mode=resume，原号不符 CONFLICT |
+| Resume | TargetResume | Offered, error | D2 关联 D1，忙时 WORKER_BUSY |
 
 只有 Core 可发，Meta 空。请求号贯穿响应，每次传输另用 seq。Verify 的明确离线由 I1 译为 core.ErrHostOffline，IPC 错误不能推出离线。Go JSON v2 使用 `offline,omitzero` 保持成功空对象。旧内存 Terminal.Verify 只解析空对象，离线形状由 TestVerificationWire 单验。受理不证明接单。发送后不确定只按原号核实，Recover 禁止再次执行。
 

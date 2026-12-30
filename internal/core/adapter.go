@@ -19,7 +19,7 @@ var ErrHostOffline = errors.New("host offline")
 type TerminalAdapter interface {
 	Verify(context.Context, c.RequestID, c.Binding) error
 	Inspect(context.Context, c.RequestID, c.Binding) (c.SessionState, error)
-	Dispatch(context.Context, c.RequestID, c.Delivery) (c.Offered, error)
-	Recover(context.Context, c.RequestID, c.Delivery) (c.Observation, error)
-	Resume(context.Context, c.RequestID, c.ResumeInput) (c.Offered, error)
+	Dispatch(context.Context, c.RequestID, c.Target) (c.Offered, error)
+	Recover(context.Context, c.RequestID, c.Target) (c.Observation, error)
+	Resume(context.Context, c.RequestID, c.TargetResume) (c.Offered, error)
 }

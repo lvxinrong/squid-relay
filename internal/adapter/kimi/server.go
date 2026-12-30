@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/lvxinrong/squid-relay/internal/adapter"
@@ -49,9 +50,14 @@ type PluginServer struct {
 }
 
 func (s *PluginServer) Serve(ctx context.Context, listener net.Listener) error {
-	go func() {
-		<-ctx.Done()
-		_ = listener.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	var clients sync.WaitGroup
+	stop := context.AfterFunc(ctx, func() { listener.Close() })
+	defer func() {
+		cancel()
+		stop()
+		listener.Close()
+		clients.Wait()
 	}()
 	for {
 		conn, err := listener.Accept()
@@ -61,12 +67,14 @@ func (s *PluginServer) Serve(ctx context.Context, listener net.Listener) error {
 			}
 			return err
 		}
-		go s.serveConn(ctx, conn)
+		clients.Go(func() { s.serveConn(ctx, conn) })
 	}
 }
 
 func (s *PluginServer) serveConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
 	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 	for {
 		var header [4]byte

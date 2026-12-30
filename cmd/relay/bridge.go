@@ -6,7 +6,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/lvxinrong/squid-relay/internal/adapter/kimi"
 	c "github.com/lvxinrong/squid-relay/internal/contract"
 	"github.com/lvxinrong/squid-relay/internal/core"
 	"github.com/lvxinrong/squid-relay/internal/ipc"
@@ -110,15 +109,15 @@ func (p *terminalProxy) offer(ctx context.Context, id c.RequestID, m c.Method, i
 	return v, nil
 }
 
-func (p *terminalProxy) Dispatch(ctx context.Context, id c.RequestID, d c.Delivery) (c.Offered, error) {
+func (p *terminalProxy) Dispatch(ctx context.Context, id c.RequestID, d c.Target) (c.Offered, error) {
 	return p.offer(ctx, id, c.Dispatch, d, d.DispatchID)
 }
 
-func (p *terminalProxy) Resume(ctx context.Context, id c.RequestID, r c.ResumeInput) (c.Offered, error) {
+func (p *terminalProxy) Resume(ctx context.Context, id c.RequestID, r c.TargetResume) (c.Offered, error) {
 	return p.offer(ctx, id, c.Resume, r, r.DispatchID)
 }
 
-func (p *terminalProxy) Recover(ctx context.Context, id c.RequestID, d c.Delivery) (c.Observation, error) {
+func (p *terminalProxy) Recover(ctx context.Context, id c.RequestID, d c.Target) (c.Observation, error) {
 	v, err := terminalCall[c.Observation](ctx, p, id, c.Recover, d)
 	if err != nil {
 		return c.Observation{}, err
@@ -131,63 +130,61 @@ func (p *terminalProxy) Recover(ctx context.Context, id c.RequestID, d c.Deliver
 }
 
 // Incoming commands have already passed contract.DecodeRequest and metadata checks.
-func terminalHandler(a core.TerminalAdapter) ipc.Handler {
+func terminalHandler(set terminals) ipc.Handler {
 	return func(ctx context.Context, caller c.Caller, q c.Request) ([]byte, error) {
 		if caller != c.Core {
 			return nil, c.Failure(c.Forbidden)
 		}
-		var out any
+		var b c.Binding
+		var d c.Target
+		var r c.TargetResume
 		var err error
 		switch q.Method {
 		case c.Verify, c.Inspect:
-			b, e := c.DecodeObject[c.Binding](q.Payload)
-			if e != nil {
-				return nil, e
-			}
-			if b.Session.Terminal != kimi.TerminalType {
-				return nil, c.Failure(c.Forbidden)
-			}
-			if q.Method == c.Verify {
-				err = a.Verify(ctx, q.ID, b)
-				if errors.Is(err, kimi.ErrOffline) && ctx.Err() == nil {
-					return c.EncodeResult(q.ID, c.Verification{Offline: true})
-				}
-				out = c.Verification{}
-			} else {
-				var state c.SessionState
-				state, err = a.Inspect(ctx, q.ID, b)
-				out = c.Inspection{State: state}
-			}
+			b, err = c.DecodeObject[c.Binding](q.Payload)
 		case c.Dispatch, c.Recover:
-			d, e := c.DecodeObject[c.Delivery](q.Payload)
-			if e != nil {
-				return nil, e
-			}
-			if q.Method == c.Dispatch {
-				out, err = a.Dispatch(ctx, q.ID, d)
-			} else {
-				out, err = a.Recover(ctx, q.ID, d)
-			}
+			d, err = c.DecodeObject[c.Target](q.Payload)
+			b = d.Binding
 		case c.Resume:
-			r, e := c.DecodeObject[c.ResumeInput](q.Payload)
-			if e != nil {
-				return nil, e
-			}
-			out, err = a.Resume(ctx, q.ID, r)
+			r, err = c.DecodeObject[c.TargetResume](q.Payload)
+			d = r.Target
+			b = d.Binding
 		default:
 			return nil, c.Failure(c.Forbidden)
 		}
 		if err != nil {
-			switch {
-			case errors.Is(err, kimi.ErrBusy):
-				return nil, c.Failure(c.WorkerBusy)
-			case errors.Is(err, kimi.ErrMissing), errors.Is(err, kimi.ErrConflict):
-				return nil, c.Failure(c.Forbidden)
-			case errors.Is(err, kimi.ErrUncertain):
-				return nil, c.Failure(c.OutcomeUnknown)
-			case errors.Is(err, kimi.ErrOffline), ctx.Err() != nil:
-				return nil, c.Failure(c.Unavailable)
+			return nil, err
+		}
+		// Never initialize a terminal for inconsistent targeting data, even
+		// when called directly outside the IPC request decoder.
+		if q.Method != c.Verify && q.Method != c.Inspect && d.BindingID != b.BindingID {
+			return nil, c.Failure(c.InvalidRequest)
+		}
+		a, release, err := set.acquire(ctx, b.Session.Terminal)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		var out any
+		switch q.Method {
+		case c.Verify:
+			err = a.Verify(ctx, q.ID, b)
+			if errors.Is(err, core.ErrHostOffline) && ctx.Err() == nil {
+				return c.EncodeResult(q.ID, c.Verification{Offline: true})
 			}
+			out = c.Verification{}
+		case c.Inspect:
+			var state c.SessionState
+			state, err = a.Inspect(ctx, q.ID, b)
+			out = c.Inspection{State: state}
+		case c.Dispatch:
+			out, err = a.Dispatch(ctx, q.ID, d)
+		case c.Recover:
+			out, err = a.Recover(ctx, q.ID, d)
+		case c.Resume:
+			out, err = a.Resume(ctx, q.ID, r)
+		}
+		if err != nil {
 			return nil, err
 		}
 		return c.EncodeResult(q.ID, out)

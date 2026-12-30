@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lvxinrong/squid-relay/internal/adapter/kimi"
 	c "github.com/lvxinrong/squid-relay/internal/contract"
 	"github.com/lvxinrong/squid-relay/internal/ipc"
 	"github.com/lvxinrong/squid-relay/internal/mcp"
@@ -46,16 +45,6 @@ func runCommunication(ctx context.Context, args []string) error {
 	}
 	shutdown = sync.OnceFunc(shutdown)
 	defer shutdown()
-	path := filepath.Join(run, "kimi.sock")
-	if err = clearStaleSocket(path); err != nil {
-		return err
-	}
-	ln, err := kimi.ListenPlugin(path)
-	if err != nil {
-		return err
-	}
-	defer ln.Close()
-
 	// An immediate recovery may arrive before ConnectChild returns. Only this
 	// handler waits for construction, never the IPC reader.
 	ready := make(chan struct{})
@@ -76,33 +65,33 @@ func runCommunication(ctx context.Context, args []string) error {
 	life, cancel := context.WithCancel(conn.Context())
 	stop := context.AfterFunc(ctx, cancel)
 	defer stop()
-	registry := kimi.NewRegistry()
-	terminal := kimi.NewAdapter(localKimi{root: cfg.Kimi.Root, host: cfg.Kimi.Host}, collector{conn}, registry)
-	defer terminal.Close()
 	defer cancel()
-	handler = terminalHandler(terminal)
-	exchange = managerExchange(conn)
-	plugin := kimi.PluginServer{Gateway: pluginGateway{conn}, Registry: registry}
+	set, err := newTerminals(life, conn, log, registrations(root)...)
+	if err != nil {
+		return err
+	}
+	handler = terminalHandler(set)
+	exchange = managerExchange(conn, set)
+	set.start()
 	close(ready)
-	exit := make(chan error, 2)
+	exit := make(chan error, 1)
 	go func() { exit <- server.Serve() }()
-	go func() { exit <- plugin.Serve(life, ln) }()
 	log.Info("communication ready")
-	pending := 2
+	stopped := false
 	select {
 	case <-life.Done():
 	case err = <-exit:
-		pending--
+		stopped = true
 		if err == nil && life.Err() == nil {
-			err = errors.New("ingress stopped")
+			err = errors.New("manager ingress stopped")
 		}
 	}
 	cancel()
 	conn.Close()
-	ln.Close()
 	shutdown()
-	for range pending {
+	if !stopped {
 		<-exit
 	}
+	set.wait()
 	return err
 }

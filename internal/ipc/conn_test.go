@@ -102,12 +102,12 @@ func TestOutOfOrderResponsesPairByRequestID(t *testing.T) {
 
 	slowResult := make(chan error, 1)
 	go func() {
-		_, err := client.Request(ctx, contract.Core, "Q-slow", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+		_, err := client.Request(ctx, contract.Core, "Q-slow", contract.Recover, recoverTarget("D1"))
 		slowResult <- err
 	}()
 	<-slowStarted
 
-	raw, err := client.Request(ctx, contract.Core, "Q-fast", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+	raw, err := client.Request(ctx, contract.Core, "Q-fast", contract.Recover, recoverTarget("D1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestBidirectionalOutOfOrderResponses(t *testing.T) {
 	slowA := make(chan error, 1)
 	slowB := make(chan error, 1)
 	go func() {
-		_, err := server.Request(ctx, contract.Core, "a-slow", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+		_, err := server.Request(ctx, contract.Core, "a-slow", contract.Recover, recoverTarget("D1"))
 		slowA <- err
 	}()
 	go func() {
@@ -195,7 +195,7 @@ func TestBidirectionalOutOfOrderResponses(t *testing.T) {
 	if _, err := contract.DecodeObject[struct{}](fastB); err != nil {
 		t.Fatal(err)
 	}
-	fastA, err := server.Request(ctx, contract.Core, "a-fast", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D2"})
+	fastA, err := server.Request(ctx, contract.Core, "a-fast", contract.Recover, recoverTarget("D2"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestRequestTimeoutIsOutcomeUnknownAndDoesNotReplay(t *testing.T) {
 	defer cancel()
 	timeoutResult := make(chan error, 1)
 	go func() {
-		_, err := client.Request(timeoutCtx, contract.Core, "Q-timeout", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+		_, err := client.Request(timeoutCtx, contract.Core, "Q-timeout", contract.Recover, recoverTarget("D1"))
 		timeoutResult <- err
 	}()
 	<-started
@@ -260,7 +260,7 @@ func TestRequestTimeoutIsOutcomeUnknownAndDoesNotReplay(t *testing.T) {
 	// It must be ignored; a later, separately numbered call still succeeds.
 	releaseAll()
 	context2 := testContext(t)
-	raw, err := client.Request(context2, contract.Core, "Q-fresh", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+	raw, err := client.Request(context2, contract.Core, "Q-fresh", contract.Recover, recoverTarget("D1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +292,7 @@ func TestDisconnectReturnsOutcomeUnknownWithoutReplay(t *testing.T) {
 
 	requestResult := make(chan error, 1)
 	go func() {
-		_, err := client.Request(ctx, contract.Core, "Q-lost", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+		_, err := client.Request(ctx, contract.Core, "Q-lost", contract.Recover, recoverTarget("D1"))
 		requestResult <- err
 	}()
 	<-started
@@ -305,7 +305,7 @@ func TestDisconnectReturnsOutcomeUnknownWithoutReplay(t *testing.T) {
 		t.Fatalf("handler calls=%d, want 1 (no automatic replay)", got)
 	}
 
-	_, err = client.Request(ctx, contract.Core, "Q-after-close", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+	_, err = client.Request(ctx, contract.Core, "Q-after-close", contract.Recover, recoverTarget("D1"))
 	requireFaultCode(t, err, contract.Unavailable)
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("closed connection accepted a new call: handler calls=%d", got)
@@ -317,7 +317,7 @@ func TestSameRequestIDConcurrentCallsPairBySequence(t *testing.T) {
 	releaseD1 := make(chan struct{})
 	releaseD2 := make(chan struct{})
 	handler := func(_ context.Context, _ contract.Caller, req contract.Request) ([]byte, error) {
-		delivery, err := contract.DecodeObject[contract.Delivery](req.Payload)
+		delivery, err := contract.DecodeObject[contract.Target](req.Payload)
 		if err != nil {
 			return nil, err
 		}
@@ -340,11 +340,11 @@ func TestSameRequestIDConcurrentCallsPairBySequence(t *testing.T) {
 	result1 := make(chan observationResult, 1)
 	result2 := make(chan observationResult, 1)
 	go func() {
-		raw, err := client.Request(ctx, contract.Core, "Q-same", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+		raw, err := client.Request(ctx, contract.Core, "Q-same", contract.Recover, recoverTarget("D1"))
 		result1 <- observationResult{raw, err}
 	}()
 	go func() {
-		raw, err := client.Request(ctx, contract.Core, "Q-same", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D2"})
+		raw, err := client.Request(ctx, contract.Core, "Q-same", contract.Recover, recoverTarget("D2"))
 		result2 <- observationResult{raw, err}
 	}()
 	seen := map[contract.DispatchID]bool{}
@@ -388,7 +388,7 @@ func TestRetiredConnectionReplyCannotResolveReplacement(t *testing.T) {
 	delivery := contract.Delivery{BindingID: "B1", DispatchID: "D1"}
 	oldResult := make(chan error, 1)
 	go func() {
-		_, err := oldClient.Request(context.Background(), contract.Core, "Q-shared", contract.Recover, delivery)
+		_, err := oldClient.Request(context.Background(), contract.Core, "Q-shared", contract.Recover, recoverTarget(delivery.DispatchID))
 		oldResult <- err
 	}()
 	<-oldEntered
@@ -416,7 +416,7 @@ func TestRetiredConnectionReplyCannotResolveReplacement(t *testing.T) {
 	}
 	newResult := make(chan callResult, 1)
 	go func() {
-		raw, err := newClient.Request(context.Background(), contract.Core, "Q-shared", contract.Recover, delivery)
+		raw, err := newClient.Request(context.Background(), contract.Core, "Q-shared", contract.Recover, recoverTarget(delivery.DispatchID))
 		newResult <- callResult{raw, err}
 	}()
 	<-newEntered
@@ -563,7 +563,7 @@ func TestBodyCannotClaimCallerPrivileges(t *testing.T) {
 
 func TestRemoteOriginOutsideTrustedIngressClosesConnection(t *testing.T) {
 	endpoint := newRawEndpoint(t, []contract.Caller{contract.Plugin, contract.Adapter, contract.Manager})
-	recoverBody, err := contract.EncodeRequest("Q-core-to-parent", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+	recoverBody, err := contract.EncodeRequest("Q-core-to-parent", contract.Recover, recoverTarget("D1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -608,4 +608,8 @@ func TestLocalCallerSetIsEnforced(t *testing.T) {
 		t.Fatal("request sent by a caller outside the local trusted set")
 	default:
 	}
+}
+
+func recoverTarget(id contract.DispatchID) contract.Target {
+	return contract.Target{Binding: contract.Binding{BindingID: "B1", Session: contract.Session{Terminal: "test", Host: "H", Project: "/p", SessionID: "S"}}, Delivery: contract.Delivery{BindingID: "B1", DispatchID: id}}
 }

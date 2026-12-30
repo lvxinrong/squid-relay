@@ -5,11 +5,13 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"log/slog"
 	"net"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/lvxinrong/squid-relay/internal/adapter"
 	"github.com/lvxinrong/squid-relay/internal/adapter/kimi"
 	c "github.com/lvxinrong/squid-relay/internal/contract"
 	"github.com/lvxinrong/squid-relay/internal/core"
@@ -58,15 +60,14 @@ func (p *probeEngine) Handle(_ context.Context, principal core.Principal, raw []
 }
 
 type terminalStub struct {
-	verifyErr error
-	offers    atomic.Int32
+	offers atomic.Int32
 }
 
 func (a *terminalStub) Verify(_ context.Context, id c.RequestID, b c.Binding) error {
 	if b.Session != f.Session() || b.BindingID != "B1" || id != "V" {
 		return c.Failure(c.Forbidden)
 	}
-	return a.verifyErr
+	return nil
 }
 
 func (a *terminalStub) Inspect(_ context.Context, id c.RequestID, b c.Binding) (c.SessionState, error) {
@@ -76,7 +77,7 @@ func (a *terminalStub) Inspect(_ context.Context, id c.RequestID, b c.Binding) (
 	return c.Idle, nil
 }
 
-func (a *terminalStub) Dispatch(_ context.Context, id c.RequestID, d c.Delivery) (c.Offered, error) {
+func (a *terminalStub) Dispatch(_ context.Context, id c.RequestID, d c.Target) (c.Offered, error) {
 	a.offers.Add(1)
 	if id != "D" || d.DispatchID != "D1" {
 		return c.Offered{}, c.Failure(c.Conflict)
@@ -84,14 +85,14 @@ func (a *terminalStub) Dispatch(_ context.Context, id c.RequestID, d c.Delivery)
 	return c.Offered{DispatchID: d.DispatchID, Disposition: c.Received, PromptID: "D1"}, nil
 }
 
-func (a *terminalStub) Recover(_ context.Context, id c.RequestID, d c.Delivery) (c.Observation, error) {
+func (a *terminalStub) Recover(_ context.Context, id c.RequestID, d c.Target) (c.Observation, error) {
 	if id != "R" {
 		return c.Observation{}, c.Failure(c.Conflict)
 	}
 	return c.Observation{DispatchID: d.DispatchID, Observation: "completed", Mode: c.ModeResume}, nil
 }
 
-func (a *terminalStub) Resume(_ context.Context, id c.RequestID, r c.ResumeInput) (c.Offered, error) {
+func (a *terminalStub) Resume(_ context.Context, id c.RequestID, r c.TargetResume) (c.Offered, error) {
 	a.offers.Add(1)
 	if id != "S" || r.Previous != "D1" || r.DispatchID != "D2" {
 		return c.Offered{}, c.Failure(c.Conflict)
@@ -102,6 +103,18 @@ func (a *terminalStub) Resume(_ context.Context, id c.RequestID, r c.ResumeInput
 // Both ends run the previous IPC framing over an isolated in-memory stream.
 func pair(t *testing.T, cfg supervisor.ParentConfig, epoch uint64, a core.TerminalAdapter) (*ipc.Conn, *ipc.Conn) {
 	t.Helper()
+	return pairSet(t, cfg, epoch, registration{f.Session().Terminal, func(adapter.PluginGateway, adapter.Collector) (*terminal, error) { return stubTerminal(a), nil }})
+}
+func stubTerminal(a core.TerminalAdapter) *terminal {
+	return &terminal{TerminalAdapter: a, serve: func(ctx context.Context) error { <-ctx.Done(); return nil }, close: func(context.Context) error { return nil }}
+}
+func pairSet(t *testing.T, cfg supervisor.ParentConfig, epoch uint64, entries ...registration) (*ipc.Conn, *ipc.Conn) {
+	life, cancel := context.WithCancel(t.Context())
+	set, err := newTerminals(life, nil, slog.New(slog.DiscardHandler), entries...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cancel(); set.wait() })
 	x, y := net.Pipe()
 	up := []c.Caller{c.Manager, c.Plugin, c.Adapter}
 	down := []c.Caller{c.Core}
@@ -112,7 +125,7 @@ func pair(t *testing.T, cfg supervisor.ParentConfig, epoch uint64, a core.Termin
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { parent.Close() })
-	child, err := ipc.NewConn(y, ipc.Config{LocalCallers: up, RemoteCallers: down, Handler: terminalHandler(a)})
+	child, err := ipc.NewConn(y, ipc.Config{LocalCallers: up, RemoteCallers: down, Handler: terminalHandler(set)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,8 +146,8 @@ func TestTerminalAndRetiredLink(t *testing.T) {
 	conn, _ := pair(t, cfg, 7, host)
 	a := e.terminal
 	b := c.Binding{BindingID: "B1", Session: f.Session()}
-	d1 := c.Delivery{BindingID: b.BindingID, DispatchID: "D1"}
-	d2 := c.Delivery{BindingID: b.BindingID, DispatchID: "D2"}
+	d1 := c.Target{Binding: b, Delivery: c.Delivery{BindingID: b.BindingID, DispatchID: "D1"}}
+	d2 := c.Target{Binding: b, Delivery: c.Delivery{BindingID: b.BindingID, DispatchID: "D2"}}
 	if e.epoch != 7 {
 		t.Fatal(e.epoch)
 	}
@@ -147,7 +160,7 @@ func TestTerminalAndRetiredLink(t *testing.T) {
 	if v, err := a.Dispatch(ctx, "D", d1); err != nil || v.PromptID != "D1" {
 		t.Fatal(v, err)
 	}
-	if v, err := a.Resume(ctx, "S", c.ResumeInput{Delivery: d2, Previous: "D1"}); err != nil || v.PromptID != "D2" {
+	if v, err := a.Resume(ctx, "S", c.TargetResume{Target: d2, Previous: "D1"}); err != nil || v.PromptID != "D2" {
 		t.Fatal(v, err)
 	}
 	if v, err := a.Recover(ctx, "R", d2); err != nil || c.CheckObservation("D2", c.ModeResume, v) != nil || v.Observation != "completed" {
@@ -170,12 +183,22 @@ func TestTerminalAndRetiredLink(t *testing.T) {
 	}
 }
 
+type verifyHost struct {
+	kimi.Host
+	cause error
+}
+
+func (h verifyHost) Verify(context.Context, c.Session) error { return h.cause }
+
 func TestOnlyExplicitOffline(t *testing.T) {
 	for _, cause := range []error{kimi.ErrOffline, kimi.ErrConflict, c.Failure(c.Unavailable), c.Failure(c.OutcomeUnknown), context.DeadlineExceeded} {
 		e := new(probeEngine)
 		var cfg supervisor.ParentConfig
 		wireParent(&cfg, e)
-		pair(t, cfg, 17, &terminalStub{verifyErr: cause})
+		registry := kimi.NewRegistry()
+		a := kimi.NewAdapter(verifyHost{cause: cause}, nil, registry)
+		t.Cleanup(func() { a.Close() })
+		pair(t, cfg, 17, kimiTerminal{a, registry})
 		err := e.terminal.Verify(t.Context(), "V", c.Binding{BindingID: "B1", Session: f.Session()})
 		if err == nil || errors.Is(err, core.ErrHostOffline) != (cause == kimi.ErrOffline) {
 			t.Fatal(cause, err)
@@ -216,8 +239,8 @@ func TestIngressMetadata(t *testing.T) {
 		}
 		return struct{}{}, nil
 	}
-	g := pluginGateway{ch}
-	a := collector{ch}
+	g := pluginGateway{ingress{ch, s.Terminal}}
+	a := collector{ingress{ch, s.Terminal}}
 	if _, err := g.Bind(ctx, "B", s, c.BindInput{Session: s, Code: "code"}); err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +264,7 @@ func TestIngressMetadata(t *testing.T) {
 	}
 	raw, _ := c.EncodeRequest("Q", "workspace.get", struct{}{})
 	for _, id := range []c.WorkspaceID{"A", "B"} {
-		if _, err := managerExchange(ch)(ctx, id, raw); err != nil {
+		if _, err := managerExchange(ch, nil)(ctx, id, raw); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -263,7 +286,7 @@ func TestIngressMetadata(t *testing.T) {
 	wantFault(t, a.Submit(ctx, "S", s, turn, f.Submission()), c.Forbidden)
 	wantFault(t, a.Submit(ctx, "S", s, c.TurnEvidence{}, f.Submission()), c.InvalidRequest)
 	wantFault(t, g.Report(ctx, "P", s, c.Event{Delivery: d, Kind: c.HostOffline}), c.Forbidden)
-	_, err := managerExchange(ch)(ctx, "", raw)
+	_, err := managerExchange(ch, nil)(ctx, "", raw)
 	wantFault(t, err, c.Forbidden)
 	if len(got) != 0 {
 		t.Fatal("invalid input forwarded")
@@ -281,7 +304,7 @@ func TestCanceledGenerationBeforeConnClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	cancel()
-	_, err := e.terminal.Dispatch(t.Context(), "D", c.Delivery{BindingID: "B1", DispatchID: "D1"})
+	_, err := e.terminal.Dispatch(t.Context(), "D", c.Target{Binding: c.Binding{BindingID: "B1", Session: f.Session()}, Delivery: c.Delivery{BindingID: "B1", DispatchID: "D1"}})
 	wantFault(t, err, c.Unavailable)
 	if host.offers.Load() != 0 {
 		t.Fatal("retired link sent a request")

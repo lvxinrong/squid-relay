@@ -40,12 +40,12 @@ func (t Terminal) Inspect(ctx context.Context, id c.RequestID, b c.Binding) (c.S
 	result, err := call[c.Inspection](ctx, t, id, c.Inspect, b)
 	return result.State, err
 }
-func (t Terminal) Dispatch(ctx context.Context, id c.RequestID, d c.Delivery) (c.Offered, error) {
+func (t Terminal) Dispatch(ctx context.Context, id c.RequestID, d c.Target) (c.Offered, error) {
 	return call[c.Offered](ctx, t, id, c.Dispatch, d)
 }
-func (t Terminal) Recover(ctx context.Context, id c.RequestID, d c.Delivery) (c.Observation, error) {
+func (t Terminal) Recover(ctx context.Context, id c.RequestID, d c.Target) (c.Observation, error) {
 	return call[c.Observation](ctx, t, id, c.Recover, d)
 }
-func (t Terminal) Resume(ctx context.Context, id c.RequestID, r c.ResumeInput) (c.Offered, error) {
+func (t Terminal) Resume(ctx context.Context, id c.RequestID, r c.TargetResume) (c.Offered, error) {
 	return call[c.Offered](ctx, t, id, c.Resume, r)
 }

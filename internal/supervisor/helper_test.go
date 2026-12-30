@@ -69,7 +69,7 @@ func helperObservation(_ context.Context, _ contract.Caller, req contract.Reques
 	if req.Method != contract.Recover {
 		return nil, contract.Failure(contract.InvalidRequest)
 	}
-	delivery, err := contract.DecodeObject[contract.Delivery](req.Payload)
+	delivery, err := contract.DecodeObject[contract.Target](req.Payload)
 	if err != nil {
 		return nil, err
 	}

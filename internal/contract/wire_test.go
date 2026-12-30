@@ -15,8 +15,8 @@ func requireFault(t *testing.T, err error, want Code) {
 }
 
 func TestDocumentedMessages(t *testing.T) {
-	raw, err := EncodeRequest("Q7", Recover, Delivery{"B1", "D1"})
-	if err != nil || string(raw) != `{"request_id":"Q7","method":"recover","payload":{"binding_id":"B1","dispatch_id":"D1"}}` {
+	raw, err := EncodeRequest("Q7", Recover, Target{Binding{"B1", Session{"test", "H", "/p", "S"}}, Delivery{"B1", "D1"}})
+	if err != nil || string(raw) != `{"request_id":"Q7","method":"recover","payload":{"binding":{"binding_id":"B1","session":{"terminal_type":"test","host_id":"H","project":"/p","session_id":"S"}},"binding_id":"B1","dispatch_id":"D1"}}` {
 		t.Fatal(string(raw), err)
 	}
 	r, err := DecodeRequest(Core, raw)
@@ -74,9 +74,12 @@ func TestOperations(t *testing.T) {
 		body   any
 		reject Code
 	}{
-		{Core, Verify, b, ""}, {Core, Inspect, b, ""}, {Core, Dispatch, d, ""}, {Core, Recover, d, ""},
-		{Core, Resume, ResumeInput{Delivery{"B1", "D2"}, "D1"}, ""},
-		{Core, Resume, ResumeInput{d, "D1"}, InvalidRequest},
+		{Core, Verify, b, ""}, {Core, Inspect, b, ""}, {Core, Dispatch, Target{b, d}, ""}, {Core, Recover, Target{b, d}, ""},
+		{Core, Dispatch, d, InvalidRequest}, {Core, Recover, Target{Binding{"B2", session}, d}, InvalidRequest},
+		{Core, Resume, TargetResume{Target{Binding{"B2", session}, d}, "old"}, InvalidRequest},
+		{Plugin, Accept, Target{b, d}, InvalidRequest},
+		{Core, Resume, TargetResume{Target{b, Delivery{"B1", "D2"}}, "D1"}, ""},
+		{Core, Resume, TargetResume{Target{b, d}, "D1"}, InvalidRequest},
 		{Plugin, Bind, BindInput{session, "synthetic"}, ""}, {Plugin, Accept, d, ""}, {Plugin, Read, ReadInput{d, rev}, ""},
 		{Plugin, Report, Event{d, InjectionBlocked}, ""}, {Plugin, Report, Event{d, HostOffline}, Forbidden},
 		{Adapter, Report, Event{d, AwaitingApproval}, ""}, {Adapter, Report, Event{d, InjectionBlocked}, Forbidden},

@@ -24,7 +24,7 @@ func TestLateReplyDoesNotResolveSameIDChangedInput(t *testing.T) {
 			retry := make(chan struct{})
 			ctx := testContext(t)
 			handler := func(_ context.Context, _ contract.Caller, req contract.Request) ([]byte, error) {
-				delivery, err := contract.DecodeObject[contract.Delivery](req.Payload)
+				delivery, err := contract.DecodeObject[contract.Target](req.Payload)
 				if err != nil {
 					return nil, err
 				}
@@ -47,7 +47,7 @@ func TestLateReplyDoesNotResolveSameIDChangedInput(t *testing.T) {
 			}
 			client, _ := newConnPair(t, testConfig(handler), testConfig(handler))
 			call := func(callCtx context.Context, dispatchID contract.DispatchID) ([]byte, error) {
-				return client.Request(callCtx, contract.Core, "Q1", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: dispatchID})
+				return client.Request(callCtx, contract.Core, "Q1", contract.Recover, recoverTarget(dispatchID))
 			}
 
 			base := testContext(t)
@@ -103,7 +103,7 @@ func TestLateReplyDoesNotResolveSameIDAfterRetry(t *testing.T) {
 			var calls atomic.Int32
 			ctx := testContext(t)
 			handler := func(_ context.Context, _ contract.Caller, req contract.Request) ([]byte, error) {
-				delivery, err := contract.DecodeObject[contract.Delivery](req.Payload)
+				delivery, err := contract.DecodeObject[contract.Target](req.Payload)
 				if err != nil {
 					return nil, err
 				}
@@ -127,7 +127,7 @@ func TestLateReplyDoesNotResolveSameIDAfterRetry(t *testing.T) {
 			client, _ := newConnPair(t, testConfig(handler), testConfig(handler))
 			delivery := contract.Delivery{BindingID: "B1", DispatchID: "D1"}
 			call := func(callCtx context.Context) ([]byte, error) {
-				return client.Request(callCtx, contract.Core, "Q-same", contract.Recover, delivery)
+				return client.Request(callCtx, contract.Core, "Q-same", contract.Recover, recoverTarget(delivery.DispatchID))
 			}
 
 			base := testContext(t)
@@ -185,7 +185,7 @@ func TestResponseWithMismatchedRequestIDRetiresConnection(t *testing.T) {
 	ctx := testContext(t)
 	result := make(chan error, 1)
 	go func() {
-		_, err := client.Request(ctx, contract.Core, "Q-good", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+		_, err := client.Request(ctx, contract.Core, "Q-good", contract.Recover, recoverTarget("D1"))
 		result <- err
 	}()
 

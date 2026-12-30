@@ -41,14 +41,31 @@ Manager 身份以专属工作区为界。Worker 无权冒用 Manager 工作区�
 |---|---|---|
 | `Verify` | Binding → error | 核实真实宿主、工程和会话。明确离线才映射为离线。缺凭据、IPC 断开、实例有歧义都不足以证明离线 |
 | `Inspect` | Binding → SessionState | 按需查 `idle / busy / approval / offline / missing / unknown`。仅明确 idle 可进入发送前复核 |
-| `Dispatch` | Delivery → Offered | 对原绑定定向送普通任务。返回原 dispatch_id、disposition 和可用的 prompt_id |
-| `Recover` | Delivery → Observation | 只核实同一单并恢复收件。禁止再次投递、启动模型、重放材料或自动续做 |
-| `Resume` | Delivery 加 previous_dispatch_id → Offered | 确认中断后由 Manager 显式决定。同一轮、同一绑定、全新 dispatch_id，关联上一投递，独立接单，无原材料 |
+| `Dispatch` | Target → Offered | 对原绑定定向送普通任务。返回原 dispatch_id、disposition 和可用的 prompt_id |
+| `Recover` | Target → Observation | 只核实同一单并恢复收件。禁止再次投递、启动模型、重放材料或自动续做 |
+| `Resume` | TargetResume → Offered | 确认中断后由 Manager 显式决定。同一轮、同一绑定、全新 dispatch_id，关联上一投递，独立接单，无原材料 |
 
-`Dispatch / Recover / Resume` 的 Delivery 不含终端名。按已核实的 binding_id 路由，重启后先恢复映射。查不到归属就拒绝或保持未决，禁止遍历所有 Adapter 试投。一个绑定只有一个收件方。不同会话可并行，同会话串行，旧连接的迟到响应不得写入新连接。
+`Target` 的内部 IPC 字段是 `binding`、`binding_id`、`dispatch_id`。`binding` 含 Core 保存的完整 Binding，内外两个 binding_id 必须相等。`TargetResume` 另带非空且不同于本次编号的 `previous_dispatch_id`。这两个结构只用于 Core 向通信子进程发出的命令。插件接单、事件、证据与回执继续用原 Delivery。
+
+五种调用都按本次 Binding 的 `session.terminal_type` 选择唯一实现。通信子进程不维护绑定编号到终端类型的映射，也不遍历试投。每个插件入口和收件方只可使用注册时分配给自己的终端身份。Core 在当前连接代次内按完整 Session 和绑定关系核实归属。相同终端的同一原生会话串行，不同会话或终端可并行。
 
 - `Offered.disposition` 为 `received / rejected / unknown`。received 只表示宿主受理。明确未送达才用 rejected。已发出但结果未知时保留原号。
 - `Observation.observation` 为 `not_sent / received / running / completed / stopped / offline / unknown`。历史不足用 unknown。completed 和 stopped 必须携带与原单一致的 `mode`，仍需独立提交回执。核实本身不产生执行权。
+
+### 通信子进程装配与恢复
+
+1. 在 `internal/adapter/<terminal>/` 实现宿主操作和收件逻辑，在 `plugins/<terminal>/` 实现宿主侧入口。在 `cmd/relay/<terminal>.go` 提供 `registration`。工厂接收已限定终端的 PluginGateway 和 Collector，返回实现五种方法的 Adapter、`serve` 和 `close`。各端负责自己的错误转换、会话锁、监听、回合核实和补报。
+2. 在 [terminals.go](../cmd/relay/terminals.go) 的 `registrations` 增加一项。需要 TOML 顶层配置段时在同文件 `terminalSettings` 声明原始字段，由本端初始化时读取和校验。重复注册报冲突，未知终端拒绝。生产仅注册 Kimi。新增终端无需调整 Core、桥接、IPC 或其他终端。
+3. 启动时各端独立准备入口，已有绑定码也能使用。配置语法或全局配置错误仍会阻止启动。单端初始化失败时，后续针对该端的有效请求可触发一次重新初始化。同端并发请求共享进行中的尝试，健康端不重载。`worker.register` 在 Core 分配工位前准备目标入口，失败可原号重试。已发码但未绑定时，原请求可重新取得原码。绑定成功后不得重新发码。入口就绪不证明宿主在线。
+4. `serve` 应在取消时主动关闭监听和已接入的连接。服务意外返回时停止接收该端新调用，待已进入的调用结束后由 `close` 释放资源并处理未决收件。Kimi 在公共连接仍有效时为未决投递报告 `collection_blocked`，丢回包仅按原请求号补报一次。公共连接失效则由下一代连接按原单核实。初始化失败没有宿主离线证据，禁止据此上报 `host_offline`。
+5. 修复配置或套接字占用后，Manager 对未决单调用 `dispatch.recover`。先 Verify，再按原绑定和原投递读取宿主历史。证据充分时补交原回合回执，证据不足保持未决。恢复过程中不得启动执行。续做仍需显式 `dispatch.resume`。
+
+离线复验沿用 [I3 环境准备](rl-107-run.md)。从项目根目录运行下列两条命令。第二终端和关闭监听的故障开关只在独立测试副本内加入，测试构建使用模拟 KAP、真实 Kimi Adapter 和临时 HOME。两条命令均应退出 0，失败保留输出所列临时目录。
+
+```sh
+sh tests/rl107/testdata/rl108/run.sh normal
+sh tests/rl107/testdata/rl108/run.sh race
+```
 
 ### Adapter → Relay
 

@@ -34,7 +34,7 @@ func parentObservationHandler(_ context.Context, _ uint64, _ contract.Caller, _ 
 	if req.Method != contract.Recover {
 		return nil, contract.Failure(contract.InvalidRequest)
 	}
-	delivery, err := contract.DecodeObject[contract.Delivery](req.Payload)
+	delivery, err := contract.DecodeObject[contract.Target](req.Payload)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +139,7 @@ func TestParentStartsOneChildExchangesAndReapsIt(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	raw, err := parent.Request(ctx, "Q-basic", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+	raw, err := parent.Request(ctx, "Q-basic", contract.Recover, recoverTarget("D1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestSecondInstanceCannotTakeLockOrCleanFirstSocket(t *testing.T) {
 
 	ctx, cancel2 := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel2()
-	raw, err := first.Request(ctx, "Q-first-still-alive", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+	raw, err := first.Request(ctx, "Q-first-still-alive", contract.Recover, recoverTarget("D1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +330,7 @@ func TestDisconnectReturnsUnknownAndNewEpochDoesNotReplay(t *testing.T) {
 	old := parent.Status()
 	requestCtx, requestCancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer requestCancel()
-	_, err := parent.Request(requestCtx, "Q-drop", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+	_, err := parent.Request(requestCtx, "Q-drop", contract.Recover, recoverTarget("D1"))
 	requireFault(t, err, contract.OutcomeUnknown)
 
 	waitFor(t, 5*time.Second, "replacement child connection", func() bool {
@@ -360,7 +360,7 @@ func TestDisconnectReturnsUnknownAndNewEpochDoesNotReplay(t *testing.T) {
 	// transport replay and does not disturb the old attempt record.
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	raw, err := parent.Request(ctx, "Q-drop", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+	raw, err := parent.Request(ctx, "Q-drop", contract.Recover, recoverTarget("D1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +437,7 @@ func TestCallbackAndRequestInFlightWhileSubmissionHandlerBlocks(t *testing.T) {
 	// reply to a separate Core request must progress.
 	readCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	raw, err := parent.Request(readCtx, "Q-readback", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+	raw, err := parent.Request(readCtx, "Q-readback", contract.Recover, recoverTarget("D1"))
 	if err != nil {
 		t.Fatalf("response read was blocked by pending submission: %v", err)
 	}
@@ -618,7 +618,7 @@ func TestKillingParentProcessStopsChildAndReleasesLock(t *testing.T) {
 	replacement := startParent(t, replacementCfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	raw, err := replacement.Request(ctx, "Q-after-parent-crash", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+	raw, err := replacement.Request(ctx, "Q-after-parent-crash", contract.Recover, recoverTarget("D1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -654,7 +654,7 @@ func TestRogueSocketPeerIsRejected(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	raw, err := parent.Request(ctx, "Q-after-rogue", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+	raw, err := parent.Request(ctx, "Q-after-rogue", contract.Recover, recoverTarget("D1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -790,11 +790,15 @@ func TestStaleSocketIsReplacedAfterAcquiringLock(t *testing.T) {
 	parent := startParent(t, cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	raw, err := parent.Request(ctx, "Q-stale-replaced", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+	raw, err := parent.Request(ctx, "Q-stale-replaced", contract.Recover, recoverTarget("D1"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := decodeObservation(t, raw); got.Observation != "running" {
 		t.Fatalf("observation=%+v", got)
 	}
+}
+
+func recoverTarget(id contract.DispatchID) contract.Target {
+	return contract.Target{Binding: contract.Binding{BindingID: "B1", Session: contract.Session{Terminal: "test", Host: "H", Project: "/p", SessionID: "S"}}, Delivery: contract.Delivery{BindingID: "B1", DispatchID: id}}
 }

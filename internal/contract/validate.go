@@ -8,6 +8,10 @@ func (s Session) valid() bool {
 func (d Delivery) valid() bool { return d.BindingID != "" && d.DispatchID != "" }
 func (v Revision) valid() bool { return v.TaskID != "" && v.RoundID != "" && v.Version != "" }
 
+func (p Target) validTarget() bool {
+	return p.Delivery.valid() && p.BindingID == p.Binding.BindingID && p.Binding.Session.valid()
+}
+
 // CheckAcceptance matches the response to the original command. A missing
 // material must never turn a regular dispatch into an implicit resume.
 func CheckAcceptance(d Delivery, resume bool, a Accepted) error {
@@ -28,14 +32,19 @@ func CheckAcceptance(d Delivery, resume bool, a Accepted) error {
 // The owner of each operation validates its remaining business parameters.
 func checkCommand(caller Caller, r Request) error {
 	switch r.Method {
-	case Dispatch, Recover, Accept:
+	case Dispatch, Recover:
+		p, err := DecodeObject[Target](r.Payload)
+		if err != nil || !p.validTarget() {
+			return Failure(InvalidRequest)
+		}
+	case Accept:
 		d, err := DecodeObject[Delivery](r.Payload)
 		if err != nil || !d.valid() {
 			return Failure(InvalidRequest)
 		}
 	case Resume:
-		p, err := DecodeObject[ResumeInput](r.Payload)
-		if err != nil || !p.Delivery.valid() || p.Previous == "" || p.Previous == p.DispatchID {
+		p, err := DecodeObject[TargetResume](r.Payload)
+		if err != nil || !p.validTarget() || p.Previous == "" || p.Previous == p.DispatchID {
 			return Failure(InvalidRequest)
 		}
 	case Read:

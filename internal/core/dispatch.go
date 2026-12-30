@@ -75,6 +75,9 @@ func (o *operation) dispatchAction(id c.DispatchID) (any, error) {
 		if d.Status == inspecting || w.Binding == nil || o.busy[key(*w.Binding)] {
 			return nil, busy()
 		}
+		if w.Binding.BindingID != d.BindingID {
+			return nil, conflict()
+		}
 		o.after = func() { o.recover(*w.Binding, d) }
 	}
 	return d, nil
@@ -109,10 +112,11 @@ func (o *operation) preflight(b c.Binding, d Dispatch) {
 func (o *operation) offer(b c.Binding, d Dispatch) {
 	o.launch(b, func(ctx context.Context, a TerminalAdapter) func() {
 		v := observation{stage: c.Dispatch}
+		target := c.Target{Binding: b, Delivery: d.Delivery}
 		if d.Previous == "" {
-			v.offer, v.err = a.Dispatch(ctx, nextID(), d.Delivery)
+			v.offer, v.err = a.Dispatch(ctx, nextID(), target)
 		} else {
-			v.offer, v.err = a.Resume(ctx, nextID(), c.ResumeInput{Delivery: d.Delivery, Previous: d.Previous})
+			v.offer, v.err = a.Resume(ctx, nextID(), c.TargetResume{Target: target, Previous: d.Previous})
 		}
 		return o.callback(b, d, v)
 	})
@@ -132,7 +136,7 @@ func (o *operation) recover(b c.Binding, d Dispatch) {
 			v.err = nil
 			v.recovery = c.Observation{DispatchID: d.DispatchID, Observation: "offline"}
 		} else if v.err == nil && ctx.Err() == nil {
-			v.recovery, v.err = a.Recover(ctx, nextID(), d.Delivery)
+			v.recovery, v.err = a.Recover(ctx, nextID(), c.Target{Binding: b, Delivery: d.Delivery})
 		}
 		return o.callback(b, d, v)
 	})

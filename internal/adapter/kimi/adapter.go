@@ -10,7 +10,6 @@ import (
 
 	"github.com/lvxinrong/squid-relay/internal/adapter"
 	c "github.com/lvxinrong/squid-relay/internal/contract"
-	"github.com/lvxinrong/squid-relay/internal/core"
 )
 
 type deliveryState struct {
@@ -212,7 +211,7 @@ func observationForReceipt(receipt *c.Receipt) string {
 	return "stopped"
 }
 
-func permanentSubmitRejection(err error) bool {
+func permanentRejection(err error) bool {
 	var fault *c.Fault
 	if !errors.As(err, &fault) {
 		return false
@@ -418,7 +417,7 @@ func (a *Adapter) probe(ctx context.Context, id c.DispatchID) (probeResult, erro
 	case submitErr == nil:
 		state.submitted = true
 		clearReported(state)
-	case permanentSubmitRejection(submitErr):
+	case permanentRejection(submitErr):
 		state.rejected = true
 		result.rejected = true
 	}
@@ -504,19 +503,49 @@ func (a *Adapter) startWatcher(id c.DispatchID) {
 	}()
 }
 
+// CloseIngress drains offers and watchers before reporting a lost listener.
+// On link shutdown the next child reconciles the pending IDs instead. Report
+// reuses its request ID on a lost reply and never replays a dispatch.
+func (a *Adapter) CloseIngress(ctx context.Context) error {
+	a.Close()
+	var failed error
+	for id, state := range a.deliveries {
+		if ctx.Err() != nil {
+			break
+		}
+		if state.submitted || state.rejected || state.offeredSet && state.offered.Disposition == c.Rejected {
+			continue
+		}
+		// A prior collection alert may have been cleared by a successful probe.
+		if state.reportAcked {
+			clearReported(state)
+		}
+		err := a.report(ctx, id, c.CollectionBlocked)
+		if err != nil && !permanentRejection(err) {
+			if err = a.report(ctx, id, c.CollectionBlocked); err != nil && !permanentRejection(err) {
+				failed = err
+			}
+		}
+	}
+	return failed
+}
+
 func (a *Adapter) reportEvent(id c.DispatchID, kind c.EventKind) {
+	a.report(a.ctx, id, kind)
+}
+func (a *Adapter) report(ctx context.Context, id c.DispatchID, kind c.EventKind) error {
 	a.mu.Lock()
 	state := a.deliveries[id]
 	a.mu.Unlock()
 	if state == nil {
-		return
+		return nil
 	}
 	state.reportMu.Lock()
 	defer state.reportMu.Unlock()
 	a.mu.Lock()
-	if state.reported == kind && state.reportID != "" && state.reportAcked || a.collector == nil || a.ctx.Err() != nil {
+	if state.reported == kind && state.reportID != "" && state.reportAcked || a.collector == nil || ctx.Err() != nil {
 		a.mu.Unlock()
-		return
+		return nil
 	}
 	requestID := state.reportID
 	if state.reported != kind || requestID == "" {
@@ -529,9 +558,9 @@ func (a *Adapter) reportEvent(id c.DispatchID, kind c.EventKind) {
 	a.mu.Unlock()
 	session, sessionErr := a.registry.Session(d.BindingID)
 	if sessionErr != nil {
-		return
+		return sessionErr
 	}
-	err := a.collector.Report(a.ctx, requestID, session, c.Event{Delivery: d, Kind: kind})
+	err := a.collector.Report(ctx, requestID, session, c.Event{Delivery: d, Kind: kind})
 	if err == nil {
 		a.mu.Lock()
 		if state.reported == kind && state.reportID == requestID {
@@ -539,6 +568,5 @@ func (a *Adapter) reportEvent(id c.DispatchID, kind c.EventKind) {
 		}
 		a.mu.Unlock()
 	}
+	return err
 }
-
-var _ core.TerminalAdapter = (*Adapter)(nil)

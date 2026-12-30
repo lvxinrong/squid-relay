@@ -42,10 +42,10 @@ func (h *host) terminal() relaytest.Terminal {
 		case c.Inspect:
 			return c.EncodeResult(r.ID, c.Inspection{State: c.Idle})
 		case c.Recover:
-			d, _ := c.DecodeObject[c.Delivery](r.Payload)
+			d, _ := c.DecodeObject[c.Target](r.Payload)
 			return c.EncodeResult(r.ID, c.Observation{DispatchID: d.DispatchID, Observation: "running"})
 		case c.Dispatch, c.Resume:
-			d, _ := c.DecodeObject[c.ResumeInput](r.Payload)
+			d, _ := c.DecodeObject[c.TargetResume](r.Payload)
 			return c.EncodeResult(r.ID, c.Offered{DispatchID: d.DispatchID, Disposition: c.Received, PromptID: "prompt"})
 		}
 		return nil, c.Failure(c.InvalidRequest)

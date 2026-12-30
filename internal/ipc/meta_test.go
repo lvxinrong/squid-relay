@@ -189,7 +189,7 @@ func TestMetadataBoundaryRejectsWrongIngressFields(t *testing.T) {
 		{"adapter-invalid-outcome", contract.Adapter, RequestMeta{Session: session, Turn: invalidOutcome}, contract.Submit, receipt, contract.InvalidRequest},
 		{"adapter-missing-mode", contract.Adapter, RequestMeta{Session: session, Turn: missingMode}, contract.Submit, receipt, contract.InvalidRequest},
 		{"adapter-invalid-mode", contract.Adapter, RequestMeta{Session: session, Turn: invalidMode}, contract.Submit, receipt, contract.InvalidRequest},
-		{"core-metadata", contract.Core, RequestMeta{Workspace: "W-A"}, contract.Recover, delivery, contract.Forbidden},
+		{"core-metadata", contract.Core, RequestMeta{Workspace: "W-A"}, contract.Recover, recoverTarget(delivery.DispatchID), contract.Forbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := client.RequestWithMeta(ctx, tc.caller, tc.meta, "Q-meta", tc.method, tc.payload)

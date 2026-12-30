@@ -103,7 +103,7 @@ func TestStartParentLockedBorrowsLockAndKeepsIt(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	raw, err := parent.Request(ctx, "Q-borrowed", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+	raw, err := parent.Request(ctx, "Q-borrowed", contract.Recover, recoverTarget("D1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -433,7 +433,7 @@ func TestNextGenerationWaitsForDetachAndOldEpochExpires(t *testing.T) {
 	oldEpoch := parent.CurrentEpoch()
 	requestCtx, requestCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer requestCancel()
-	_, err = parent.Request(requestCtx, "Q-drop", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+	_, err = parent.Request(requestCtx, "Q-drop", contract.Recover, recoverTarget("D1"))
 	requireFault(t, err, contract.OutcomeUnknown)
 	select {
 	case <-detachEntered:
@@ -460,7 +460,7 @@ func TestNextGenerationWaitsForDetachAndOldEpochExpires(t *testing.T) {
 	}
 	verifyCtx, verifyCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer verifyCancel()
-	raw, err := parent.Request(verifyCtx, "Q-drop", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+	raw, err := parent.Request(verifyCtx, "Q-drop", contract.Recover, recoverTarget("D1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +561,7 @@ func TestLiveReconnectPublishesNextGenerationOnlyAfterDetach(t *testing.T) {
 	}
 	requestCtx, requestCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer requestCancel()
-	raw, err := parent.Request(requestCtx, "Q-reconnected", contract.Recover, contract.Delivery{BindingID: "B1", DispatchID: "D1"})
+	raw, err := parent.Request(requestCtx, "Q-reconnected", contract.Recover, recoverTarget("D1"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -99,7 +99,7 @@ func TestO12ReportsDuringRecovery(t *testing.T) {
 				if r.Method != c.Recover || h.recoveries.Load() != 1 {
 					return nil, nil
 				}
-				d, err := c.DecodeObject[c.Delivery](r.Payload)
+				d, err := c.DecodeObject[c.Target](r.Payload)
 				if err != nil {
 					return nil, err
 				}
@@ -439,7 +439,7 @@ func TestO14RejectedResumePreservesInterruption(t *testing.T) {
 		if r.Method != c.Resume {
 			return nil, nil
 		}
-		in, err := c.DecodeObject[c.ResumeInput](r.Payload)
+		in, err := c.DecodeObject[c.TargetResume](r.Payload)
 		if err != nil {
 			return nil, err
 		}

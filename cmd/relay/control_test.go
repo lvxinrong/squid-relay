@@ -272,7 +272,7 @@ func TestManagerScopeAcrossSharedConnection(t *testing.T) {
 	var cfg supervisor.ParentConfig
 	wireParent(&cfg, e)
 	_, ch := pair(t, cfg, 43, new(terminalStub))
-	exchange := managerExchange(ch)
+	exchange := managerExchange(ch, nil)
 	raw, err := c.EncodeRequest("same", "dispatch.get", c.DispatchRef{DispatchID: "D1"})
 	if err != nil {
 		t.Fatal(err)

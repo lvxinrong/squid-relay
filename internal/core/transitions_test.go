@@ -176,7 +176,7 @@ func TestBusyAndRejected(t *testing.T) {
 				case c.Inspect:
 					return c.EncodeResult(r.ID, c.Inspection{State: state})
 				case c.Dispatch:
-					d, _ := c.DecodeObject[c.Delivery](r.Payload)
+					d, _ := c.DecodeObject[c.Target](r.Payload)
 					return c.EncodeResult(r.ID, c.Offered{DispatchID: d.DispatchID, Disposition: c.Rejected})
 				}
 				return nil, nil
@@ -290,7 +290,7 @@ func TestAbortAndForce(t *testing.T) {
 				if r.Method != c.Recover {
 					return nil, nil
 				}
-				d, _ := c.DecodeObject[c.Delivery](r.Payload)
+				d, _ := c.DecodeObject[c.Target](r.Payload)
 				return c.EncodeResult(r.ID, c.Observation{DispatchID: d.DispatchID, Observation: "stopped", Mode: c.ModeDispatch})
 			}}
 			f := setup(t, h, nil)
@@ -338,8 +338,8 @@ func TestUnknownRecovery(t *testing.T) {
 	f.shutdown()
 	second := &host{hook: func(_ context.Context, r c.Request) ([]byte, error) {
 		if r.Method == c.Recover {
-			got, _ := c.DecodeObject[c.Delivery](r.Payload)
-			if got != d.Delivery {
+			got, _ := c.DecodeObject[c.Target](r.Payload)
+			if got.Delivery != d.Delivery {
 				wrong.Store(true)
 			}
 			return c.EncodeResult(r.ID, c.Observation{DispatchID: got.DispatchID, Observation: "received"})

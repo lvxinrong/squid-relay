@@ -23,10 +23,8 @@ type settings struct {
 	MCP struct {
 		Port uint16 `toml:"port"`
 	} `toml:"mcp"`
-	Kimi struct {
-		Root string `toml:"runtime_root"`
-		Host string `toml:"host_id"`
-	} `toml:"kimi"`
+	// Decoded strictly by the terminal when opening, never by the parent.
+	terminalSettings
 	Log struct {
 		Level    string `toml:"level"`
 		Size     int    `toml:"max_size_mb"`
@@ -65,9 +63,6 @@ func loadSettings(root string) (settings, error) {
 	}
 	s.timeout, err = time.ParseDuration(s.Dispatch.Timeout)
 	if err != nil || s.timeout < 0 || s.Core.Capacity < 1 || s.MCP.Port == 0 || s.Log.Size <= 0 || s.Log.Backups < 0 || s.Log.Days < 0 || s.level.UnmarshalText([]byte(s.Log.Level)) != nil {
-		return s, c.Failure(c.InvalidRequest)
-	}
-	if (s.Kimi.Root == "") != (s.Kimi.Host == "") || (s.Kimi.Root != "" && !filepath.IsAbs(s.Kimi.Root)) {
 		return s, c.Failure(c.InvalidRequest)
 	}
 	return s, nil

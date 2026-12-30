@@ -38,6 +38,18 @@ type Delivery struct {
 	DispatchID DispatchID `json:"dispatch_id"`
 }
 
+// Target is private to Core -> communication. Delivery on worker-facing
+// messages stays unchanged. Binding always comes from the original worker.
+type Target struct {
+	Binding Binding `json:"binding"`
+	Delivery
+}
+
+type TargetResume struct {
+	Target
+	Previous DispatchID `json:"previous_dispatch_id"`
+}
+
 type ResumeInput struct {
 	Delivery
 	Previous DispatchID `json:"previous_dispatch_id"`

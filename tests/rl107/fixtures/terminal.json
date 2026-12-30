@@ -10,17 +10,17 @@
     "failure":{"request_id":"I","error":{"code":"UNAVAILABLE","message":"通信端不可用"}}
   },
   {
-    "request":{"request_id":"D","method":"dispatch","payload":{"binding_id":"B1","dispatch_id":"D1"}},
+    "request":{"request_id":"D","method":"dispatch","payload":{"binding":{"binding_id":"B1","session":{"terminal_type":"kimi-code","host_id":"H1","project":"/fixture/worker","session_id":"S1"}},"binding_id":"B1","dispatch_id":"D1"}},
     "success":{"request_id":"D","result":{"dispatch_id":"D1","disposition":"received","prompt_id":"D1"}},
     "failure":{"request_id":"D","error":{"code":"OUTCOME_UNKNOWN","message":"结果未明，请按原编号核实"}}
   },
   {
-    "request":{"request_id":"R","method":"recover","payload":{"binding_id":"B1","dispatch_id":"D2"}},
+    "request":{"request_id":"R","method":"recover","payload":{"binding":{"binding_id":"B1","session":{"terminal_type":"kimi-code","host_id":"H1","project":"/fixture/worker","session_id":"S1"}},"binding_id":"B1","dispatch_id":"D2"}},
     "success":{"request_id":"R","result":{"dispatch_id":"D2","observation":"completed","mode":"resume"}},
     "failure":{"request_id":"R","error":{"code":"CONFLICT","message":"请求内容或状态版本冲突"}}
   },
   {
-    "request":{"request_id":"S","method":"resume","payload":{"binding_id":"B1","dispatch_id":"D2","previous_dispatch_id":"D1"}},
+    "request":{"request_id":"S","method":"resume","payload":{"binding":{"binding_id":"B1","session":{"terminal_type":"kimi-code","host_id":"H1","project":"/fixture/worker","session_id":"S1"}},"binding_id":"B1","dispatch_id":"D2","previous_dispatch_id":"D1"}},
     "success":{"request_id":"S","result":{"dispatch_id":"D2","disposition":"received","prompt_id":"D2"}},
     "failure":{"request_id":"S","error":{"code":"WORKER_BUSY","message":"目标会话正在执行其他任务"}}
   }

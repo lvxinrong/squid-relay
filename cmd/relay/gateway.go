@@ -13,15 +13,22 @@ type upstream interface {
 	ExchangeWithMeta(context.Context, c.Caller, ipc.RequestMeta, []byte) ([]byte, error)
 }
 
-type pluginGateway struct{ upstream }
-type collector struct{ upstream }
+type ingress struct {
+	conn     upstream
+	terminal string
+}
+type pluginGateway struct{ ingress }
+type collector struct{ ingress }
 
 var _ adapter.PluginGateway = pluginGateway{}
 var _ adapter.Collector = collector{}
 
-func send[T any](ctx context.Context, u upstream, caller c.Caller, meta ipc.RequestMeta, id c.RequestID, m c.Method, payload any) (T, error) {
+func send[T any](ctx context.Context, u ingress, caller c.Caller, meta ipc.RequestMeta, id c.RequestID, m c.Method, payload any) (T, error) {
 	var zero T
-	raw, err := u.RequestWithMeta(ctx, caller, meta, id, m, payload)
+	if u.terminal == "" || u.terminal != meta.Session.Terminal {
+		return zero, c.Failure(c.Forbidden)
+	}
+	raw, err := u.conn.RequestWithMeta(ctx, caller, meta, id, m, payload)
 	if err != nil {
 		return zero, err
 	}
@@ -36,7 +43,7 @@ func (g pluginGateway) Bind(ctx context.Context, id c.RequestID, s c.Session, in
 	if s != in.Session {
 		return c.Binding{}, c.Failure(c.Forbidden)
 	}
-	b, err := send[c.Binding](ctx, g, c.Plugin, ipc.RequestMeta{Session: s}, id, c.Bind, in)
+	b, err := send[c.Binding](ctx, g.ingress, c.Plugin, ipc.RequestMeta{Session: s}, id, c.Bind, in)
 	if err == nil && (b.Session != s || b.BindingID == "") {
 		return c.Binding{}, c.Failure(c.Conflict)
 	}
@@ -44,7 +51,7 @@ func (g pluginGateway) Bind(ctx context.Context, id c.RequestID, s c.Session, in
 }
 
 func (g pluginGateway) Accept(ctx context.Context, id c.RequestID, s c.Session, d c.Delivery) (c.Accepted, error) {
-	a, err := send[c.Accepted](ctx, g, c.Plugin, ipc.RequestMeta{Session: s}, id, c.Accept, d)
+	a, err := send[c.Accepted](ctx, g.ingress, c.Plugin, ipc.RequestMeta{Session: s}, id, c.Accept, d)
 	if err == nil {
 		// The Hook independently compares Resume against the received signal.
 		if err = c.CheckAcceptance(d, a.Resume, a); err != nil {
@@ -55,7 +62,7 @@ func (g pluginGateway) Accept(ctx context.Context, id c.RequestID, s c.Session, 
 }
 
 func (g pluginGateway) Read(ctx context.Context, id c.RequestID, s c.Session, in c.ReadInput) (c.Material, error) {
-	v, err := send[c.Material](ctx, g, c.Plugin, ipc.RequestMeta{Session: s}, id, c.Read, in)
+	v, err := send[c.Material](ctx, g.ingress, c.Plugin, ipc.RequestMeta{Session: s}, id, c.Read, in)
 	if err == nil && (v.Revision != in.Revision || v.Body == "") {
 		return c.Material{}, c.Failure(c.Conflict)
 	}
@@ -63,12 +70,12 @@ func (g pluginGateway) Read(ctx context.Context, id c.RequestID, s c.Session, in
 }
 
 func (g pluginGateway) Report(ctx context.Context, id c.RequestID, s c.Session, event c.Event) error {
-	_, err := send[struct{}](ctx, g, c.Plugin, ipc.RequestMeta{Session: s}, id, c.Report, event)
+	_, err := send[struct{}](ctx, g.ingress, c.Plugin, ipc.RequestMeta{Session: s}, id, c.Report, event)
 	return err
 }
 
 func (a collector) Report(ctx context.Context, id c.RequestID, s c.Session, event c.Event) error {
-	_, err := send[struct{}](ctx, a, c.Adapter, ipc.RequestMeta{Session: s}, id, c.Report, event)
+	_, err := send[struct{}](ctx, a.ingress, c.Adapter, ipc.RequestMeta{Session: s}, id, c.Report, event)
 	return err
 }
 
@@ -80,11 +87,11 @@ func (a collector) Submit(ctx context.Context, id c.RequestID, s c.Session, t c.
 		return c.Failure(c.Forbidden)
 	}
 	meta := ipc.RequestMeta{Session: s, Turn: ipc.TurnMeta(t)}
-	_, err := send[struct{}](ctx, a, c.Adapter, meta, id, c.Submit, r)
+	_, err := send[struct{}](ctx, a.ingress, c.Adapter, meta, id, c.Submit, r)
 	return err
 }
 
-func managerExchange(u upstream) func(context.Context, c.WorkspaceID, []byte) ([]byte, error) {
+func managerExchange(u upstream, set terminals) func(context.Context, c.WorkspaceID, []byte) ([]byte, error) {
 	return func(ctx context.Context, w c.WorkspaceID, raw []byte) ([]byte, error) {
 		if w == "" {
 			return nil, c.Failure(c.Forbidden)
@@ -102,6 +109,16 @@ func managerExchange(u upstream) func(context.Context, c.WorkspaceID, []byte) ([
 			if err != nil {
 				return c.EncodeFailure(q.ID, c.InvalidRequest)
 			}
+			// Prepare the listener before allocating a worker. This also runs on
+			// same-ID retries. Only Core can issue or replay a pending code.
+			if set[in.Terminal] == nil {
+				return c.EncodeFailure(q.ID, c.Forbidden)
+			}
+			_, release, err := set.acquire(ctx, in.Terminal)
+			if err != nil {
+				return c.EncodeFailure(q.ID, c.Unavailable)
+			}
+			defer release()
 			raw, err = c.EncodeRequest(q.ID, q.Method, in)
 			if err != nil {
 				return nil, err

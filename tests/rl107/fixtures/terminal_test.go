@@ -83,7 +83,7 @@ func invoke(t *testing.T, a core.TerminalAdapter, q c.Request) error {
 	t.Helper()
 	ctx := t.Context()
 	b := c.Binding{BindingID: "B1", Session: f.Session()}
-	d := c.Delivery{BindingID: "B1", DispatchID: "D1"}
+	d := c.Target{Binding: b, Delivery: c.Delivery{BindingID: "B1", DispatchID: "D1"}}
 	var offer c.Offered
 	var err error
 	switch q.Method {
@@ -99,7 +99,7 @@ func invoke(t *testing.T, a core.TerminalAdapter, q c.Request) error {
 		offer, err = a.Dispatch(ctx, q.ID, d)
 	case c.Resume:
 		d.DispatchID = "D2"
-		offer, err = a.Resume(ctx, q.ID, c.ResumeInput{Delivery: d, Previous: "D1"})
+		offer, err = a.Resume(ctx, q.ID, c.TargetResume{Target: d, Previous: "D1"})
 	case c.Recover:
 		d.DispatchID = "D2"
 		o, err := a.Recover(ctx, q.ID, d)
