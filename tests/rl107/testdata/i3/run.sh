@@ -1,41 +1,65 @@
 #!/bin/sh
-# Run from the integration worktree, never from a developer's real KAP home.
+# Test the files next to this runner, including local edits and new source files.
 set -eu
 mode=${1:-o04}
 case "$mode" in o04|all|race) ;; *) echo 'usage: sh run.sh [o04|all|race]' >&2; exit 2;; esac
+unset CDPATH
 base=$(cd "$(dirname "$0")/../../../.." && pwd -P)
-work=${RL107_WORKSPACE:-/Users/lv/codex-workspace}
-manifest="$work/reviews/relay-rl-107-i3-input/r2/SHA256SUMS"
 export GOTOOLCHAIN=local GOWORK=off GOPROXY=off GOSUMDB=off GOTELEMETRY=off
 modcache=$(go env GOMODCACHE)
-echo "1db294b717418de640b5d6c45cefdc3cd4e8ef3ea44dbbf1a72e871fb4ca37a9  $manifest" | shasum -a 256 -c -
 root=$(mktemp -d /private/tmp/i3.XXXXXX)
-echo "$root"
-mkdir "$root"/src "$root"/home "$root"/cache
-git -C "$base" archive 1d22f8d | tar -xf - -C "$root/src"
-cd "$root/src"
-while read -r digest f; do
- case "$f" in
- internal/core/*|internal/store/*) from=$base-core ;;
- internal/ipc/*|internal/supervisor/*) from=$base-communication ;;
- internal/mcp/*|internal/cli/*|internal/notify/*) from=$base-manager ;;
- internal/adapter/kimi/*|plugins/kimi-code/*) from=$base-kimi ;;
- *) from=$base ;;
- esac
- mkdir -p "$(dirname "$f")"
- cp "$from/$f" "$f"
-done < "$manifest"
-shasum -a 256 -c "$manifest" > "$root/input.log"
-wc -l "$root/input.log"
-test "$(wc -l < "$root/input.log" | tr -d ' ')" = 126
-mkdir -p tests/rl107/testdata/i3
-for f in "$base"/tests/rl107/i3_*_test.go; do
-    cp "$f" tests/rl107/
-done
-cp "$base/tests/rl107/testdata/i3/overlay.py" tests/rl107/testdata/i3/
+echo "I3 source: $base"
+echo "I3 temporary directory: $root"
+mkdir "$root/home" "$root/cache"
 export HOME="$root/home" TMPDIR="$root" GOCACHE="$root/cache" GOMODCACHE="$modcache"
 export PYTHONDONTWRITEBYTECODE=1 GOENV=off
-unset SQUID_RELAY_STATE_DIR SQUID_RELAY_PLUGIN_SOCKET I2_RELAY
+unset SQUID_RELAY_STATE_DIR SQUID_RELAY_PLUGIN_SOCKET I2_RELAY GOFLAGS NODE_OPTIONS
+
+# Copy regular files only. Never follow links to another checkout or host data.
+# The same traversal fingerprints the live source and the isolated build tree.
+source_tree(){
+    /usr/bin/python3 -I -B - "$@" <<'PY'
+import hashlib
+import shutil
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1])
+target = Path(sys.argv[2]) if len(sys.argv) == 3 else None
+skip = {".git", "node_modules", "__pycache__", ".venv", ".DS_Store", ".env"}
+digest = hashlib.sha256()
+
+def visit(folder):
+    for item in sorted(folder.iterdir()):
+        rel = item.relative_to(source)
+        if item.name in skip or item.name.startswith(".env.") or item.name.endswith(".test"):
+            continue
+        if str(rel) in {"relay", "relay.exe", "bin", "coverage.out"}:
+            continue
+        if item.is_symlink():
+            raise SystemExit(f"source must be self-contained, found symlink: {rel}")
+        if item.is_dir():
+            if target:
+                (target / rel).mkdir()
+            visit(item)
+        elif item.is_file():
+            path = target / rel if target else item
+            if target:
+                shutil.copy(item, path)
+            digest.update(bytes(rel) + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+        else:
+            raise SystemExit(f"not a regular source file: {rel}")
+
+if target:
+    target.mkdir()
+visit(source)
+print(digest.hexdigest())
+PY
+}
+
+snapshot=$(source_tree "$base" "$root/src")
+echo "I3 source SHA-256: $snapshot"
+cd "$root/src"
 export I3_PROD="$root/relay" I3_TEST="$root/integration"
 set --
 if [ "$mode" = race ]; then set -- -race; fi
@@ -64,10 +88,12 @@ case "$mode" in
         if [ "$rc" != 0 ]; then exit 1; fi
         ;;
 esac
-shasum -a 256 -c "$manifest" > "$root/post.log"
-cmp "$root/input.log" "$root/post.log"
+live=$(source_tree "$base")
+built=$(source_tree "$root/src")
+if [ "$live" != "$snapshot" ] || [ "$built" != "$snapshot" ]; then
+    echo "I3 source changed during the run; inspect $root before retrying" >&2
+    exit 1
+fi
 cd "$base"
-# Only the private, freshly exported source and cache created above.
 case "$root" in /private/tmp/i3.??????) rm -rf "$root" ;; *) exit 1;; esac
-echo "I3 $mode passed, 126 inputs unchanged"
-
+echo "I3 $mode passed, source unchanged"
