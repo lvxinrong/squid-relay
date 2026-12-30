@@ -16,7 +16,10 @@ const usage = `relay — 本地 Agent 协作工具
   relay version     显示构建版本
   relay help        显示帮助
 
-RL-101 工程基线。服务与管理命令尚未接入。
+  relay start | run | status | stop | restart
+  relay worker unregister --force --workspace ID --worker ID --binding ID --reason TEXT
+
+Manager 注册由用户在目标工作区内发起。
 `
 
 // Service implementations are provided by the corresponding feature branches.
@@ -47,14 +50,14 @@ func (e entrypoints) run(ctx context.Context, args []string, out, errOut io.Writ
 		run = e.core
 	case "__communication":
 		run = e.communication
-	case "start", "stop", "restart", "status", "manager", "worker":
+	case "start", "stop", "restart", "status", "worker":
 		run = e.cli
 	default:
 		fmt.Fprintln(errOut, "未知命令。使用 relay help 查看帮助。")
 		return 2
 	}
 	if run == nil {
-		fmt.Fprintln(errOut, "RL-101 尚未接入该命令。")
+		fmt.Fprintln(errOut, "该命令不可用。")
 		return 1
 	}
 	if err := run(ctx, args); err != nil {
@@ -66,7 +69,7 @@ func (e entrypoints) run(ctx context.Context, args []string, out, errOut io.Writ
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := entrypoints{}.run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	code := entrypoints{core: runCore, communication: runCommunication, cli: runCLI}.run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code)
 }
